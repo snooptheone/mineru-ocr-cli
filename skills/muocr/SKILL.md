@@ -18,7 +18,7 @@ description: OCR a scanned PDF or an image with the local `muocr` command into a
 
 Before any scan, run `muocr status FILE`. It finds the file by content (sha256), so a renamed or moved copy is still found. It prints one line and exits 0:
 
-- `indexed doc:ID pages=N ...`: already read. Use `muocr search` and `muocr read` with that `ID`. If the user asked to scan this file, say it is already indexed (give the date from `parsed=`) and ask if they want to redo it. Redo means running `-i` again; it replaces the stored version.
+- `indexed doc:ID pages=N ...`: already read. Use `muocr search` and `muocr read` with that `ID`. If the user asked to scan this file, say it is already indexed (give the date from `parsed=`) and ask if they want to redo it. Redo means `muocr -f -i FILE`: plain `-i` skips a file that is already indexed. It replaces the stored version.
 - `not-indexed`: scan it. Before scanning, ask the user whether they also want a `.md` file. If yes, add `-m`.
 - `not-indexed` followed by `stale doc:ID ...`: the file at that path changed since it was indexed. Scanning replaces the old version; tell the user.
 - `... alias=yes`: this exact file was merged into the document shown. Treat it as indexed.
@@ -31,6 +31,7 @@ After `-i`, read the stderr. A line `similar doc:ID score=0.97 ...` means anothe
 muocr status doc.pdf           # indexed? exit 0 either way; exit 2 only on error
 muocr -i doc.pdf               # index the whole file; no .md
 muocr -i -m doc.pdf            # index the whole file and also write doc.md
+muocr -f -i doc.pdf            # redo a file that is already indexed (plain -i skips it)
 muocr -f -p 1-10 doc.pdf       # only a doc.md with pages 1-10 (PDF only); not indexed
 muocr search "amicacina" [-n 10] [--doc ID]
 muocr read doc:ab12cd3/page:4              # one page as markdown
@@ -42,7 +43,7 @@ muocr forget ab12cd3           # remove one from the index, images included
 muocr --help                   # every option
 ```
 
-`-i` always indexes the whole file and refuses `-p`. Without a terminal an existing `.md` makes `muocr` fail unless you pass `-f`. With `-i` alone no `.md` is written, so nothing can be overwritten. `muocr -i` itself skips files already indexed (checked by content, no OCR); `-f` forces a redo.
+`-i` always indexes the whole file and refuses `-p`. Without a terminal an existing `.md` makes `muocr` fail unless you pass `-f`. With `-i` alone no `.md` is written, so nothing can be overwritten. `muocr -i` skips files already indexed (checked by content, no OCR, so a batch like `muocr -i dir/*.pdf` only scans the new ones); `-f` forces a redo.
 
 ## Reading a document
 
