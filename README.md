@@ -8,7 +8,9 @@ muocr document.pdf            # writes document.md next to it
 muocr -o notes/x.md document.pdf
 muocr -f docs/*.pdf           # one .md per file; the model loads once per run
 muocr --help                  # every option, the index commands and examples
-muocr -p 1-10 -i book.pdf     # pages 1-10 only (PDF only); -i also adds them to the local search index
+muocr -f -p 1-10 book.pdf     # book.md with pages 1-10 only (PDF only)
+muocr status book.pdf         # already in the local index? (looks up by content)
+muocr -i book.pdf             # index the whole file for search; add -m to also write book.md
 muocr search "amicacina"      # doc:ab12cd3/page:4/block:7  text  ...dose de [amicacina]...
 muocr read doc:ab12cd3/page:4 # markdown of one page (or .../block:7 for one block)
 ./uninstall.sh                # removes the wrapper (--purge also deletes .venv)
@@ -24,12 +26,13 @@ If one file in a batch fails, the others are still written, the failure is liste
 
 ## Local index
 
-`muocr -i` parses once and also stores the result in SQLite (`$MUOCR_DB`, default `~/.local/share/muocr/index.db`). It is opt-in, so plain `muocr` never touches the database. There is no daemon, no network and no telemetry: `muocr_index.py` uses the standard library plus the `mineru`/`docvortex` packages already in `.venv`.
+`muocr -i` parses the whole file once and stores the result in SQLite (`$MUOCR_DB`, default `~/.local/share/muocr/index.db`). It is opt-in, so plain `muocr` never touches the database. With `-i` alone no `.md` is written; `-m` adds it. `-i` refuses `-p`, so the index always holds a whole document. The database uses WAL mode, so keep it on a local disk, not a synced or network folder. There is no daemon, no network and no telemetry: `muocr_index.py` uses the standard library plus the `mineru`/`docvortex` packages already in `.venv`.
 
 - One FTS5 row per block, keyed by the locator `doc:<short_id>/page:<N>/block:<M>`. It has the shape of `mineru read` locators, but the numbers are not interchangeable: `M` is the block's position in the page, `short_id` is a prefix of the file's sha256. Search ignores case and accents, and the last word matches as a prefix.
-- `muocr search QUERY [-n N] [--doc ID]`, `muocr read LOCATOR`, `muocr list`, `muocr forget ID`. A file literally named `search` is still treated as a file.
+- `muocr status FILE`, `muocr search QUERY [-n N] [--doc ID]`, `muocr read LOCATOR`, `muocr list`, `muocr merge KEEP_ID DROP_ID`, `muocr forget ID`. A file literally named `search` is still treated as a file.
 - Figures are stored as BLOBs, outside the FTS table. Tables and equations get a crop too (handy to check an OCR'd table against the page), so a table block can be fetched with `--image` even though its text is in the `.md`: `muocr read doc:ID/page:N/block:M --image -o fig.jpg` extracts one. In `read` output a figure shows up as `![figure](doc:ID/page:N/block:M)`, so an agent can fetch only the ones it needs instead of loading base64. MinerU's PDF output has no image data in `middle_json`, so `-i` crops each figure from the source file by its bounding box (JPEG). The `.md` written with `-i` embeds those crops, so its figures are re-encoded and differ in size from the plain run; the text is identical.
-- Re-indexing a file replaces only the pages it covers, so `-p 1-10` then `-p 11-20` accumulates. If the file's content changed (new sha256 at the same path), the old version is dropped instead of staying searchable.
+- After `-i`, `muocr` compares the new document's text with the indexed ones. Each document keeps a small sketch of its OCR text (the 256 smallest hashes of its 4-word shingles); a hit of 0.9 or more prints `similar doc:ID score=0.97 pages=N path=...` on stderr. Nothing is merged on its own: a revised version of a document looks nearly identical but is another document. If it is the same file (for example a re-saved copy), `muocr merge KEEP_ID DROP_ID` removes one and stores its content hash as an alias, so `muocr status` on that file reports the kept document with `alias=yes`. `list` shows how many aliases each document has; `forget` removes them with the document.
+- A document is identified by the sha256 of the input file's content, so a renamed or moved copy is the same document. `muocr status FILE` prints `indexed doc:ID ...` or `not-indexed` (exit 0 either way; exit 2 only on error), plus a `stale` line when the path holds an older version. The short `ID` is a 7-character prefix, made longer if two documents would share it. A re-saved copy has other bytes, so it is indexed as a new document and then reported as `similar`. A document keeps one path (the last one indexed): if two identical copies are indexed and one is later edited, the old version is dropped, so the unchanged copy reports `not-indexed` until it is scanned again. Re-running `-i` replaces the whole stored document; if the content at a path changed, the old version is dropped instead of staying searchable.
 - `read` renders each block on its own, so rules that join blocks (a table that continues on the next page, a split paragraph) do not apply there; the `.md` file has them. The index keeps a copy of every figure: expect it to grow with the documents. `forget` removes a document, images included.
 - Unlike `mineru`'s own library (`mineru search`/`read`), nothing here needs `mineru server` or the managed parse server, which does not start on an 8 GB card. `watch`/`scan` are not implemented.
 

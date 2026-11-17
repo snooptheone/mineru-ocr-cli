@@ -30,6 +30,12 @@ def run(*argv):
     return out.getvalue()
 
 
+def run_err(*argv):
+    with contextlib.redirect_stderr(io.StringIO()) as err, contextlib.redirect_stdout(io.StringIO()):
+        m.main(["--db", db, *argv])
+    return err.getvalue()
+
+
 def text_block(text, index):
     return {"type": "text", "index": index, "bbox": [0.1, 0.6, 0.9, 0.65],
             "content": [{"type": "text", "content": text}]}
@@ -67,5 +73,20 @@ run("ingest", "--src", pdf, "--json", f"{T}/mj.json", "--md-out", md_out)
 lst2 = run("list")
 assert lst2.count("\n") == 1 and not lst2.startswith(sid), lst2  # exactly one document, the new one
 assert len(run("search", "alfa").splitlines()) == 1, "stale version still searchable"
+
+# without --md-out nothing is written but the index is filled; status finds the file by content
+os.remove(md_out)
+run("ingest", "--src", pdf, "--json", f"{T}/mj.json")
+assert not os.path.exists(md_out) and "blocks=3" in run("list"), "index-only ingest"
+assert run("status", pdf).startswith("indexed doc:"), "status of the indexed file"
+make_pdf(9)
+assert run("status", pdf).startswith("not-indexed\nstale doc:"), "a changed file is not-indexed + stale"
+
+# a second file with the same text is reported as similar, but both stay until someone merges them
+pdf2 = f"{T}/doc2.pdf"
+Image.effect_noise((1240, 1754), 70).convert("RGB").save(pdf2, resolution=150)
+err = run_err("ingest", "--src", pdf2, "--json", f"{T}/mj.json")
+assert "similar doc:" in err and "score=1.00" in err, err
+assert run("list").count("\n") == 2, "two documents until they are merged"
 
 print("ok")

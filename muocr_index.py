@@ -11,12 +11,15 @@ import html
 import os
 import re
 import sqlite3
+import struct
 import sys
+import unicodedata
 from datetime import datetime, timezone
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS docs(
-  sha256 TEXT PRIMARY KEY, short_id TEXT UNIQUE NOT NULL, path TEXT, parsed_at TEXT);
+  sha256 TEXT PRIMARY KEY, short_id TEXT UNIQUE NOT NULL, path TEXT, pages INT, parsed_at TEXT, sketch BLOB);
+CREATE TABLE IF NOT EXISTS aliases(sha256 TEXT PRIMARY KEY, doc TEXT NOT NULL);  -- file content merged into doc
 CREATE TABLE IF NOT EXISTS blocks(
   sha256 TEXT NOT NULL, page INT NOT NULL, block INT NOT NULL, type TEXT, md TEXT,
   PRIMARY KEY(sha256, page, block));
@@ -26,16 +29,26 @@ CREATE TABLE IF NOT EXISTS images(
   sha256 TEXT NOT NULL, page INT NOT NULL, block INT NOT NULL, mime TEXT, data BLOB,
   PRIMARY KEY(sha256, page, block));
 """
+SKETCH_K = 256   # a document is summarised by its 256 smallest shingle hashes
+SIMILAR = 0.9    # report an indexed document at least this similar to a new one
 LOCATOR = re.compile(r"^doc:([0-9a-f]+)/page:([1-9]\d*)(?:/block:([1-9]\d*))?$")
 
 
 def connect(db):
-    os.makedirs(os.path.dirname(os.path.abspath(db)), exist_ok=True)
-    con = sqlite3.connect(db)
+    try:
+        os.makedirs(os.path.dirname(os.path.abspath(db)), exist_ok=True)
+        con = sqlite3.connect(db)
+        con.execute("PRAGMA journal_mode=WAL")  # readers do not block the writer; keep the db on a local disk
+    except (OSError, sqlite3.Error) as e:
+        sys.exit(f"error: cannot open the index {db}: {e}")
     try:
         con.executescript(SCHEMA)
     except sqlite3.OperationalError as e:
         sys.exit(f"error: cannot create the index ({e}); this Python's SQLite needs FTS5")
+    have = {r[1] for r in con.execute("PRAGMA table_info(docs)")}
+    for col in ("pages INT", "sketch BLOB"):
+        if col.split()[0] not in have:  # index made before this column existed
+            con.execute(f"ALTER TABLE docs ADD COLUMN {col}")
     return con
 
 
@@ -48,23 +61,60 @@ def plain_text(md):
     return " ".join(html.unescape(TABLE_TAG.sub(" ", md)).split())
 
 
-def drop(con, sha, page=None):
-    """Delete one page of a document, or the whole document (docs row included) when page is None."""
-    cond, args = ("sha256=?", (sha,)) if page is None else ("sha256=? AND page=?", (sha, page))
-    for t in ("blocks", "blocks_fts", "images") + (("docs",) if page is None else ()):
-        con.execute(f"DELETE FROM {t} WHERE {cond}", args)
+def sketch_of(blocks):
+    """Bottom-k sketch of the document text: the SKETCH_K smallest hashes of its 4-word shingles."""
+    text = unicodedata.normalize("NFKD", " ".join(plain_text(b["md"]) for b in blocks).lower())
+    words = re.findall(r"\w+", "".join(c for c in text if not unicodedata.combining(c)))
+    hashes = {int.from_bytes(hashlib.blake2b(" ".join(words[i:i + 4]).encode(), digest_size=8).digest(), "big")
+              for i in range(max(len(words) - 3, 0))}
+    return sorted(hashes)[:SKETCH_K]
 
 
-def store(con, sha, path, blocks, pages=None):
-    """blocks: dicts {page, block, type, md, images: [(mime, bytes)]}. Replaces `pages` (default: the
-    pages the blocks cover; pass the parsed pages so a page that now has no blocks is emptied too).
+def similarity(a, b):
+    """Estimated Jaccard similarity (0..1) of two sketches; exact when both hold every shingle."""
+    union = sorted(set(a) | set(b))[:SKETCH_K]
+    both = set(a) & set(b)
+    return sum(h in both for h in union) / len(union) if union else 0.0
 
+
+def similar_docs(con, sha, threshold=SIMILAR):
+    """Other indexed documents whose text is at least `threshold` similar: [(score, short_id, pages, path)]."""
+    row = con.execute("SELECT sketch FROM docs WHERE sha256=?", (sha,)).fetchone()
+    if not row or not row[0]:
+        return []
+    mine = struct.unpack(f">{len(row[0]) // 8}Q", row[0])
+    out = []
+    for sid, pages, path, blob in con.execute("SELECT short_id, pages, path, sketch FROM docs WHERE sha256!=?", (sha,)):
+        if blob:
+            score = similarity(mine, struct.unpack(f">{len(blob) // 8}Q", blob))
+            if score >= threshold:
+                out.append((score, sid, pages, path))
+    return sorted(out, reverse=True)
+
+
+def drop(con, sha):
+    """Delete a document and everything stored for it."""
+    for t in ("blocks", "blocks_fts", "images", "docs"):
+        con.execute(f"DELETE FROM {t} WHERE sha256=?", (sha,))
+
+
+def purge(con, sha):
+    """Drop a document and the aliases that point to it."""
+    drop(con, sha)
+    con.execute("DELETE FROM aliases WHERE doc=?", (sha,))
+
+
+def store(con, sha, path, blocks, pages):
+    """Index a whole document, replacing what was stored for it. `pages` is the number of parsed pages.
+
+    blocks: dicts {page, block, type, md, images: [(mime, bytes)]}.
     A document with the same path but another sha256 is an older version of the file: it is dropped.
     """
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     with con:
         for (old,) in con.execute("SELECT sha256 FROM docs WHERE path=? AND sha256!=?", (path, sha)).fetchall():
-            drop(con, old)
+            purge(con, old)
+        con.execute("DELETE FROM aliases WHERE sha256=?", (sha,))  # scanned again: no longer just an alias
         row = con.execute("SELECT short_id FROM docs WHERE sha256=?", (sha,)).fetchone()
         if row:
             sid = row[0]
@@ -73,10 +123,10 @@ def store(con, sha, path, blocks, pages=None):
             while con.execute("SELECT 1 FROM docs WHERE short_id=?", (sha[:n],)).fetchone():
                 n += 1
             sid = sha[:n]
-        con.execute("INSERT INTO docs VALUES(?,?,?,?) ON CONFLICT(sha256) DO UPDATE SET "
-                    "path=excluded.path, parsed_at=excluded.parsed_at", (sha, sid, path, now))
-        for page in set(pages if pages is not None else (b["page"] for b in blocks)):
-            drop(con, sha, page)
+        drop(con, sha)
+        sk = sketch_of(blocks)
+        con.execute("INSERT INTO docs(sha256, short_id, path, pages, parsed_at, sketch) VALUES(?,?,?,?,?,?)",
+                    (sha, sid, path, pages, now, struct.pack(f">{len(sk)}Q", *sk)))
         for b in blocks:
             con.execute("INSERT INTO blocks VALUES(?,?,?,?,?)", (sha, b["page"], b["block"], b["type"], b["md"]))
             text = plain_text(b["md"])
@@ -128,10 +178,47 @@ def read(con, locator, image_out=None):
 
 
 def listing(con):
-    q = ("SELECT d.short_id, (SELECT COUNT(DISTINCT page) FROM blocks b WHERE b.sha256=d.sha256), "
+    q = ("SELECT d.short_id, d.pages, "
          "(SELECT COUNT(*) FROM blocks b WHERE b.sha256=d.sha256), "
-         "(SELECT COUNT(*) FROM images i WHERE i.sha256=d.sha256), d.path FROM docs d ORDER BY d.parsed_at DESC")
-    return [f"{s}\tpages={p}\tblocks={b}\timages={i}\t{path}" for s, p, b, i, path in con.execute(q)]
+         "(SELECT COUNT(*) FROM images i WHERE i.sha256=d.sha256), "
+         "(SELECT COUNT(*) FROM aliases a WHERE a.doc=d.sha256), d.path FROM docs d ORDER BY d.parsed_at DESC")
+    return [f"{s}\tpages={p}\tblocks={b}\timages={i}\taliases={al}\t{path}" for s, p, b, i, al, path in con.execute(q)]
+
+
+def status(con, sha, path):
+    """One line: `indexed doc:ID ...` or `not-indexed` (plus a `stale` line if this path holds another version).
+
+    A file whose content was merged into another document (see `merge`) reports that document, with `alias=yes`.
+    """
+    q = ("SELECT d.short_id, d.pages, (SELECT COUNT(*) FROM blocks b WHERE b.sha256=d.sha256), "
+         "(SELECT COUNT(*) FROM images i WHERE i.sha256=d.sha256), d.parsed_at, d.path FROM docs d WHERE d.sha256=?")
+    row = con.execute(q, (sha,)).fetchone()
+    alias = ""
+    if not row:
+        target = con.execute("SELECT doc FROM aliases WHERE sha256=?", (sha,)).fetchone()
+        row = con.execute(q, (target[0],)).fetchone() if target else None
+        alias = " alias=yes"
+    if row:
+        return "indexed doc:{} pages={} blocks={} images={} parsed={} path={}".format(*row) + alias
+    old = con.execute("SELECT short_id FROM docs WHERE path=?", (path,)).fetchone()
+    return "not-indexed" + (f"\nstale doc:{old[0]} is this path with other content" if old else "")
+
+
+def merge(con, keep_id, drop_id):
+    """Declare two indexed documents the same file: keep one, remember the other's content hash as an alias."""
+    if keep_id == drop_id:
+        sys.exit("error: KEEP_ID and DROP_ID are the same document")
+    shas = []
+    for sid in (keep_id, drop_id):
+        row = con.execute("SELECT sha256 FROM docs WHERE short_id=?", (sid,)).fetchone()
+        if not row:
+            sys.exit(f"error: no indexed document {sid}")
+        shas.append(row[0])
+    keep, gone = shas
+    with con:
+        drop(con, gone)
+        con.execute("UPDATE aliases SET doc=? WHERE doc=?", (keep, gone))  # earlier aliases follow the survivor
+        con.execute("INSERT OR REPLACE INTO aliases VALUES(?,?)", (gone, keep))
 
 
 def forget(con, sid):
@@ -139,7 +226,7 @@ def forget(con, sid):
     if not doc:
         sys.exit(f"error: no indexed document {sid}")
     with con:
-        drop(con, doc[0])
+        purge(con, doc[0])
 
 
 def source_cropper(src):
@@ -165,8 +252,8 @@ def source_cropper(src):
     return crop, (doc.close if doc is not None else lambda: None)
 
 
-def blocks_from_middle_json(json_path, src):
-    """Returns (rendered full markdown, block dicts, parsed page numbers). Needs mineru/docvortex (the muocr venv)."""
+def blocks_from_middle_json(json_path, src, want_md):
+    """Returns (rendered full markdown or None if not wanted, block dicts, page count). Needs mineru/docvortex (the muocr venv)."""
     from docvortex.content.tree import iter_image_payloads
     from docvortex.render.markdown import render_markdown
     from mineru.doclib.core.middle_json import read_cached_middle_json
@@ -189,13 +276,13 @@ def blocks_from_middle_json(json_path, src):
                 got = (m.group(1), base64.b64decode(m.group(2))) if m else crop(pno, p.bbox)
                 if got:
                     images.append(got)
-                    # The full .md then embeds the figure as base64, like mineru-kit's own markdown.
-                    p.image_base64 = f"data:{got[0]};base64,{base64.b64encode(got[1]).decode()}"
+                    if want_md:  # the full .md then embeds the figure as base64, like mineru-kit's own markdown
+                        p.image_base64 = f"data:{got[0]};base64,{base64.b64encode(got[1]).decode()}"
             if md.strip() or images:
                 out.append({"page": pno, "block": pos, "type": str(getattr(blk.type, "value", blk.type)),
                             "md": md, "images": images})
     close()
-    return render_markdown(mj), out, [pg.page_idx + 1 for pg in mj.pages]
+    return (render_markdown(mj) if want_md else None), out, len(mj.pages)
 
 
 def sha256_of(path):
@@ -218,13 +305,19 @@ def main(argv=None):
     r.add_argument("locator", help="doc:ID/page:N or doc:ID/page:N/block:M")
     r.add_argument("--image", action="store_true", help="save the stored figure/table crop instead (needs -o)")
     r.add_argument("-o", dest="out", help="file for --image")
+    st = sub.add_parser("status", help="is this file indexed? prints `indexed doc:ID ...` or `not-indexed` (exit 0)")
+    st.add_argument("file", help="the PDF or image to look up (matched by content)")
     sub.add_parser("list", help="list indexed documents")
+    sub.add_parser("check", help="(internal) exit 0 if the index can be opened and written")
+    mg = sub.add_parser("merge", help="two indexed documents are the same file: keep one, drop the other")
+    mg.add_argument("keep", help="short id of the document to keep")
+    mg.add_argument("drop", help="short id of the document to remove (its content hash becomes an alias)")
     f = sub.add_parser("forget", help="remove a document from the index")
     f.add_argument("id", help="short id from `muocr list`")
     i = sub.add_parser("ingest", help="(internal) index one parsed file")
     i.add_argument("--src", required=True)
     i.add_argument("--json", required=True)
-    i.add_argument("--md-out", required=True)
+    i.add_argument("--md-out", help="also write the full markdown here")
     a = ap.parse_args(argv)
 
     con = connect(a.db)
@@ -235,17 +328,35 @@ def main(argv=None):
         if a.image and not a.out:
             sys.exit("error: --image needs -o FILE")
         print(read(con, a.locator, a.out if a.image else None))
+    elif a.cmd == "status":
+        if not os.path.isfile(a.file):
+            print(f"error: {a.file}: no such file", file=sys.stderr)
+            sys.exit(2)
+        print(status(con, sha256_of(a.file), os.path.realpath(a.file)))
+    elif a.cmd == "check":
+        try:
+            con.execute("INSERT INTO aliases VALUES('check', 'check')")  # a real write, undone below
+            con.rollback()
+        except sqlite3.Error as e:
+            sys.exit(f"error: the index {a.db} is not writable: {e}")
     elif a.cmd == "list":
         print("\n".join(listing(con)))
+    elif a.cmd == "merge":
+        merge(con, a.keep, a.drop)
+        print(f"merged doc:{a.drop} into doc:{a.keep}")
     elif a.cmd == "forget":
         forget(con, a.id)
     elif a.cmd == "ingest":
-        md, blocks, pages = blocks_from_middle_json(a.json, a.src)
-        with open(a.md_out, "w", encoding="utf-8") as fh:
-            fh.write(md)
-        sid = store(con, sha256_of(a.src), os.path.realpath(a.src), blocks, pages)
+        md, blocks, pages = blocks_from_middle_json(a.json, a.src, bool(a.md_out))
+        if a.md_out:
+            with open(a.md_out, "w", encoding="utf-8") as fh:
+                fh.write(md)
+        sha = sha256_of(a.src)
+        sid = store(con, sha, os.path.realpath(a.src), blocks, pages)
         n_img = sum(len(b["images"]) for b in blocks)
         print(f"indexed doc:{sid} ({len(blocks)} blocks, {n_img} images)", file=sys.stderr)
+        for score, osid, opages, opath in similar_docs(con, sha):  # possible duplicates: the caller decides
+            print(f"similar doc:{osid} score={score:.2f} pages={opages} path={opath}", file=sys.stderr)
 
 
 if __name__ == "__main__":

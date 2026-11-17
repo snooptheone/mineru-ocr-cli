@@ -1,6 +1,6 @@
 # Body of the `muocr` wrapper; install.sh prepends the shebang, marker and REPO=<path>.
 # muocr [-f] [-i] [-p PAGES] [-o OUT.md] FILE...   (see --help) PDF or image in, markdown out (MinerU standard tier, forced OCR).
-# muocr search|read|list|forget ...                 query the local index that -i fills.
+# muocr status|search|read|list|merge|forget ...   query the local index that -i fills.
 set -euo pipefail
 export HF_HUB_DISABLE_IMPLICIT_TOKEN=1   # a stale HF token breaks the model load
 # Silence third-party noise (transformers rope/use_fast notices, Python FutureWarnings, the
@@ -13,9 +13,11 @@ muocr: OCR a PDF or image into markdown with MinerU (standard tier, forced OCR, 
 
 USAGE
   muocr [OPTIONS] FILE...                     parse files; FILE.pdf writes FILE.md next to it
+  muocr status FILE                           is this file already in the index?
   muocr search QUERY [-n N] [--doc ID]        search the local index
   muocr read LOCATOR [--image -o FILE]        print a page or block from the index
   muocr list                                  list indexed documents
+  muocr merge KEEP_ID DROP_ID                 two indexed documents are the same file
   muocr forget ID                             remove a document from the index
 
 PARSE OPTIONS
@@ -23,13 +25,21 @@ PARSE OPTIONS
                output aborts the run unless -f is given.
   -o OUT.md    write to OUT.md instead of FILE.md (needs a single input file).
   -p PAGES     parse only these pages: 1-5,8 or r3-r1 (counted from the end). PDF only.
-  -i           also add the result to the local search index (see below).
+               Not allowed with -i.
+  -i           index the WHOLE file in the local search index (see below). With -i alone no
+               .md is written; add -m for that. Re-running -i replaces the stored version.
+               If the text matches an indexed document (90%+), it prints "similar doc:ID score=...".
+  -m           with -i, also write the .md (without -i the .md is always written).
   -h, --help   show this help.
 
   Figures stay embedded in the .md as base64, so the file can be much larger than the text.
   If one file of a batch fails the others are still written and the exit code is 1.
 
 INDEX (filled by -i; the commands below only read it, except forget)
+  status FILE      look the file up by content (sha256), not by name. Prints one line, exit 0:
+                     indexed doc:ID pages=N blocks=N images=N parsed=DATE path=PATH
+                     not-indexed   (plus "stale doc:ID ..." if that path holds an older version)
+                   Exit 2 only on error (e.g. no such file). Check this before scanning.
   search QUERY     full-text search over blocks. Ignores case and accents; the last word
                    matches as a prefix. Prints: LOCATOR, block type, snippet.
     -n N           number of hits (default 10)
@@ -38,7 +48,11 @@ INDEX (filled by -i; the commands below only read it, except forget)
                    LOCATOR is doc:ID/page:N or doc:ID/page:N/block:M (block = position in the page).
     --image -o FILE  save the stored crop of a figure, table or equation block to FILE
   list             one line per document: id, pages, blocks, images, path
-  forget ID        drop a document from the index, images included
+  merge KEEP DROP  the two ids are the same file (e.g. a re-saved copy): keep one, remove the other.
+                   The removed file's content hash is remembered as an alias, so `status` on it
+                   reports the kept document. Never automatic: check a "similar" hit first, because
+                   a revised version of a document looks nearly identical but is a different one.
+  forget ID        drop a document from the index, images included (and the aliases pointing to it)
 
 ENVIRONMENT
   MUOCR_DB         index file (default ~/.local/share/muocr/index.db)
@@ -46,7 +60,10 @@ ENVIRONMENT
 EXAMPLES
   muocr scan.pdf                           scan.pdf -> scan.md
   muocr -f -o out/x.md scan.pdf            overwrite out/x.md
-  muocr -f -p 1-10 -i book.pdf             pages 1-10, also indexed (prints "indexed doc:ID ...")
+  muocr status book.pdf                    already indexed? (no GPU, instant)
+  muocr -i book.pdf                        index it all (prints "indexed doc:ID ...")
+  muocr -i -m book.pdf                     the same, and also write book.md
+  muocr -f -p 1-10 book.pdf                book.md with pages 1-10 only (not indexed)
   muocr search "amicacina" -n 5
   muocr read doc:ab12cd3/page:4
   muocr read doc:ab12cd3/page:4/block:7 --image -o fig.jpg
@@ -65,13 +82,14 @@ KIT="$REPO/.venv/bin/mineru-kit"
 DB="${MUOCR_DB:-${XDG_DATA_HOME:-$HOME/.local/share}/muocr/index.db}"
 IDX=("$REPO/.venv/bin/python" -W ignore "$REPO/muocr_index.py" --db "$DB")  # not -I: it would drop PYTHONWARNINGS
 # A file literally named like a subcommand is still a file.
-case "${1:-}" in search|read|list|forget) [[ -f "$1" ]] || exec "${IDX[@]}" "$@" ;; esac
+case "${1:-}" in search|read|list|forget|status|merge) [[ -f "$1" ]] || exec "${IDX[@]}" "$@" ;; esac
 
-force=0; out=""; index=0; pages=""
-while getopts ":fio:p:h" opt; do
+force=0; out=""; index=0; md_flag=0; pages=""
+while getopts ":fimo:p:h" opt; do
   case "$opt" in
     f) force=1 ;;
     i) index=1 ;;
+    m) md_flag=1 ;;
     p) pages="$OPTARG" ;;
     h) help_text; exit 0 ;;
     o) out="$OPTARG" ;;
@@ -81,6 +99,10 @@ done
 shift $((OPTIND - 1))
 (( $# )) || usage
 [[ -z "$out" || $# -eq 1 ]] || { echo "error: -o needs a single input file" >&2; exit 2; }
+[[ $index -eq 0 || -z "$pages" ]] || { echo "error: -i indexes the whole file; drop -p" >&2; exit 2; }
+# The .md is always written, except with -i alone (index only): then -m asks for it.
+md=1; [[ $index -eq 1 && $md_flag -eq 0 ]] && md=0
+[[ $md -eq 1 || -z "$out" ]] || { echo "error: -o needs -m when -i is used" >&2; exit 2; }
 
 # All checks and questions run before the model loads (loading takes minutes).
 declare -A seen=()
@@ -91,13 +113,14 @@ for f in "$@"; do
   base="${f##*/}"; stem="${base%.*}"   # strip the extension from the name only, never from the path
   dir="."; [[ "$f" == */* ]] && dir="${f%/*}"
   d="${out:-$dir/$stem.md}"
-  [[ "$d" -ef "$f" ]] && { echo "error: $f would overwrite itself" >&2; exit 1; }
-  [[ -d "$d" ]] && { echo "error: $d is a directory" >&2; exit 1; }
   # mineru-kit names its output after the input stem, so equal stems would clash in the temp dir
   # (this also catches two inputs that would write the same default .md).
   [[ -z "${seen[$stem]:-}" ]] || { echo "error: $f and ${seen[$stem]} share the name $stem" >&2; exit 1; }
   seen[$stem]="$f"
   dests+=("$d"); stems+=("$stem")
+  [[ $md -eq 1 ]] || continue   # index only: no .md will be written, so nothing to overwrite
+  [[ "$d" -ef "$f" ]] && { echo "error: $f would overwrite itself" >&2; exit 1; }
+  [[ -d "$d" ]] && { echo "error: $d is a directory" >&2; exit 1; }
   if [[ -e "$d" && $force -eq 0 ]]; then
     [[ -t 0 ]] || { echo "error: $d exists (use -f to overwrite)" >&2; exit 1; }
     read -r -p "$d exists. Overwrite? [y/N] " ans
@@ -105,29 +128,41 @@ for f in "$@"; do
   fi
 done
 
-# The temp dir sits next to the first output: /tmp is often a small tmpfs and the
-# markdown carries base64 figures.
-mkdir -p "$(dirname "${dests[0]}")"
-tmp="$(mktemp -d -p "$(dirname "${dests[0]}")" .muocr.XXXXXX)"
+# Check the index now: a bad or read-only MUOCR_DB must fail before the OCR runs, not after it.
+if [[ $index -eq 1 ]]; then "${IDX[@]}" check || exit 1; fi
+
+# With a .md the temp dir sits next to the first output: /tmp is often a small tmpfs and the
+# markdown carries base64 figures. Index only produces small JSON, so the default temp dir does.
+if [[ $md -eq 1 ]]; then
+  mkdir -p "$(dirname "${dests[0]}")"
+  tmp="$(mktemp -d -p "$(dirname "${dests[0]}")" .muocr.XXXXXX)"
+else
+  tmp="$(mktemp -d)"
+fi
 trap 'rm -rf "$tmp"' EXIT
 
 # A failing file must not cost the others: keep going, copy what exists, report the rest.
-# With -i the parse yields middle_json once; the helper renders the .md (same bytes as mineru-kit's
-# markdown) and fills the index, so the model still runs once.
+# With -i the parse yields middle_json once; the helper fills the index and, with -m, renders the .md
+# (same bytes as mineru-kit's markdown), so the model still runs once.
 rc=0
 fmt=markdown; [[ $index -eq 1 ]] && fmt=middle_json
 extra=(); [[ -n "$pages" ]] && extra=(--pages "$pages")
 "$KIT" parse --tier standard --ocr-mode ocr --format "$fmt" "${extra[@]}" -o "$tmp" -- "$@" >&2 || rc=$?
 
-# mineru-kit writes <tmp>/<stem>.md; figures stay embedded as base64.
 i=0
 for f in "$@"; do
-  if [[ $index -eq 1 && -f "$tmp/${stems[$i]}.json" ]]; then
-    "${IDX[@]}" ingest --src "$f" --json "$tmp/${stems[$i]}.json" --md-out "$tmp/${stems[$i]}.md" >&2 || rc=1
+  stem="${stems[$i]}"
+  if [[ $index -eq 1 ]]; then
+    md_args=(); [[ $md -eq 1 ]] && md_args=(--md-out "$tmp/$stem.md")
+    if [[ ! -f "$tmp/$stem.json" ]] || ! "${IDX[@]}" ingest --src "$f" --json "$tmp/$stem.json" "${md_args[@]}" >&2; then
+      echo "error: no index for $f" >&2; rc=1; i=$((i + 1)); continue
+    fi
   fi
-  if [[ -f "$tmp/${stems[$i]}.md" ]]; then
+  if [[ $md -eq 0 ]]; then
+    :   # index only: ingest printed "indexed doc:ID ..."
+  elif [[ -f "$tmp/$stem.md" ]]; then
     mkdir -p "$(dirname "${dests[$i]}")"
-    mv "$tmp/${stems[$i]}.md" "${dests[$i]}"
+    mv "$tmp/$stem.md" "${dests[$i]}"
     echo "wrote ${dests[$i]}"
   else
     echo "error: no output for $f" >&2; rc=1

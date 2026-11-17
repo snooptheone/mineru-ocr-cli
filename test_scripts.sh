@@ -11,8 +11,9 @@ R="$T/a\$b c"
 mkdir -p "$T/bin" "$T/home" "$R" "$T/in"
 cp "$SRC"/{install.sh,uninstall.sh,lib.sh,muocr.sh,muocr_index.py} "$R/"
 
-# fake mineru-kit: logs its args; `parse` writes <stem>.md (with a base64 image) into -o dir
-# for each input, except files named bad*, which make it exit 1; `models` tracks a marker file.
+# fake mineru-kit: logs its args; `parse` writes <stem>.md (with a base64 image), or <stem>.json with
+# --format middle_json, into the -o dir for each input, except files named bad*, which make it exit 1;
+# `models` tracks a marker file.
 cat > "$T/kit" <<'EOS'
 #!/bin/bash
 echo "mineru-kit $*" >> "$FAKE_LOG"
@@ -20,12 +21,16 @@ case "$1 $2" in
   "models verify") [[ -f "$FAKE_MODELS" ]]; exit ;;
   "models download") touch "$FAKE_MODELS"; exit 0 ;;
 esac
-args=("$@"); for ((i = 0; i < ${#args[@]}; i++)); do [[ "${args[i]}" == -o ]] && out="${args[i+1]}"; done
+args=("$@"); ext=md
+for ((i = 0; i < ${#args[@]}; i++)); do
+  [[ "${args[i]}" == -o ]] && out="${args[i+1]}"
+  [[ "${args[i]}" == --format && "${args[i+1]}" == middle_json ]] && ext=json
+done
 rc=0
 for a in "$@"; do
   [[ -f "$a" ]] || continue
   b="${a##*/}"; s="${b%.*}"
-  if [[ "$b" == bad* ]]; then rc=1; else echo "text ![](data:image/png;base64,AAAA) end" > "$out/$s.md"; fi
+  if [[ "$b" == bad* ]]; then rc=1; else echo "text ![](data:image/png;base64,AAAA) end" > "$out/$s.$ext"; fi
 done
 exit "$rc"
 EOS
@@ -104,32 +109,84 @@ msg="$("$W" 2>&1 >/dev/null)" && fail "no arguments exited 0"
 mv "$R/.venv" "$R/.venv.off"; "$W" --help >/dev/null 2>&1 || fail "--help needs the venv"; mv "$R/.venv.off" "$R/.venv"
 "$W" search --help 2>&1 | grep -q "prefix" || fail "search --help"
 
-# -p goes to mineru-kit as --pages; -i asks for middle_json, otherwise markdown
+# -p goes to mineru-kit as --pages; -i parses the whole file as middle_json and refuses -p
 : > "$FAKE_LOG"
 "$W" -f -p 2-3 "$T/in/good.pdf" >/dev/null 2>&1
 grep -q -- "--format markdown --pages 2-3" "$FAKE_LOG" || fail "-p / default format"
 : > "$FAKE_LOG"
-"$W" -f -i "$T/in/good.pdf" >/dev/null 2>&1 || true   # no docvortex in the test venv: only the flags are checked
+"$W" -i "$T/in/good.pdf" >/dev/null 2>&1 || true   # no docvortex in the test venv: only the flags are checked
 grep -q -- "--format middle_json" "$FAKE_LOG" || fail "-i format"
-grep -q -- "--pages" "$FAKE_LOG" && fail "--pages passed without -p"
+grep -q -- "--pages" "$FAKE_LOG" && fail "--pages passed with -i"
+"$W" -i -p 1 "$T/in/good.pdf" >/dev/null 2>&1 && fail "-i with -p accepted"
+
+# a bad index path fails before the OCR runs (not after it), with a readable message
+touch "$T/notadir"; printf junk > "$T/garbage.db"
+: > "$FAKE_LOG"
+msg="$(MUOCR_DB="$T/notadir/i.db" "$W" -i "$T/in/good.pdf" 2>&1)" && fail "-i with an unusable index path succeeded"
+[[ "$msg" == *"cannot open the index"* ]] || fail "unreadable message for a bad index path: $msg"
+grep -q "mineru-kit parse" "$FAKE_LOG" && fail "OCR ran before the index was checked"
+if [[ $EUID -ne 0 ]]; then   # root ignores file modes
+  MUOCR_DB="$T/ro.db" "$W" list >/dev/null; chmod 444 "$T/ro.db"; rm -f "$T"/ro.db-wal "$T"/ro.db-shm
+  : > "$FAKE_LOG"
+  MUOCR_DB="$T/ro.db" "$W" -i "$T/in/good.pdf" >/dev/null 2>&1 && fail "-i with a read-only index succeeded"
+  grep -q "mineru-kit parse" "$FAKE_LOG" && fail "OCR ran with a read-only index"
+fi
+msg="$(MUOCR_DB="$T/garbage.db" "$W" list 2>&1)" && fail "a file that is not a database was accepted"
+[[ "$msg" == *"cannot open the index"* ]] || fail "message for a corrupt index: $msg"
+
+# -i alone writes no .md; -m adds it; the overwrite check applies only when a .md is written.
+# A stub helper stands in for muocr_index.py (the real one needs the MinerU venv).
+mv "$R/muocr_index.py" "$R/muocr_index.py.real"
+cat > "$R/muocr_index.py" <<'EOS'
+import sys
+a = sys.argv
+if "--md-out" in a:
+    open(a[a.index("--md-out") + 1], "w").write("stub md")
+print("indexed doc:stub (0 blocks, 0 images)", file=sys.stderr)
+EOS
+rm -f "$T/in/good.md"
+"$W" -i "$T/in/good.pdf" >/dev/null 2>&1 || fail "-i alone failed"
+[[ ! -e "$T/in/good.md" ]] || fail "-i alone wrote a .md"
+[[ -z "$(find "$T/in" -name '.muocr.*')" ]] || fail "-i left a temp dir next to the input"
+"$W" -i -m "$T/in/good.pdf" >/dev/null 2>&1 && [[ "$(cat "$T/in/good.md")" == "stub md" ]] || fail "-i -m"
+"$W" -i "$T/in/good.pdf" >/dev/null 2>&1 || fail "-i must not ask to overwrite a .md it does not write"
+"$W" -i -o "$T/o.md" "$T/in/good.pdf" >/dev/null 2>&1 && fail "-i -o without -m accepted"
+mv "$R/muocr_index.py.real" "$R/muocr_index.py"
 
 # local index: seeded through the helper, queried through the wrapper
 export MUOCR_DB="$T/idx/index.db"
-python3 -I - "$R" <<'EOP'
+printf known > "$T/in/known.pdf"; printf v2 > "$T/in/changed.pdf"; printf new > "$T/in/new.pdf"
+printf copyA > "$T/in/copya.pdf"; printf copyB > "$T/in/copyb.pdf"
+python3 -I - "$R" "$T/in" <<'EOP'
 import sys; sys.path.insert(0, sys.argv[1])
 import muocr_index as m, os
+d = sys.argv[2]
 con = m.connect(os.environ["MUOCR_DB"])
-sid = m.store(con, "ab" * 32, "/x/doc.pdf", [
-  {"page": 1, "block": 1, "type": "text", "md": "Dose de amicacina: 15 mg/kg", "images": []},
-  {"page": 2, "block": 5, "type": "image", "md": "![figure](page:2/block:5)\n\nFigura: curva",
-   "images": [("image/png", b"\x89PNGdata")]}])
+p1 = {"page": 1, "block": 1, "type": "text", "md": "Dose de amicacina: 15 mg/kg", "images": []}
+p2 = {"page": 2, "block": 5, "type": "image", "md": "![figure](page:2/block:5)\n\nFigura: curva",
+      "images": [("image/png", b"\x89PNGdata")]}
+sid = m.store(con, "ab" * 32, "/x/doc.pdf", [p1, p2], 2)
 assert sid == "abababa", sid
-# re-indexing page 2 when it now has no blocks must empty it, not leave the old rows
-m.store(con, "ab" * 32, "/x/doc.pdf", [], pages=[2])
+# re-indexing replaces the whole document: what is no longer there must go
+m.store(con, "ab" * 32, "/x/doc.pdf", [p1], 2)
 assert con.execute("SELECT COUNT(*) FROM blocks WHERE page=2").fetchone()[0] == 0, "stale page kept"
-m.store(con, "ab" * 32, "/x/doc.pdf", [
-  {"page": 2, "block": 5, "type": "image", "md": "![figure](page:2/block:5)\n\nFigura: curva",
-   "images": [("image/png", b"\x89PNGdata")]}])
+assert con.execute("SELECT COUNT(*) FROM images").fetchone()[0] == 0, "stale image kept"
+m.store(con, "ab" * 32, "/x/doc.pdf", [p1, p2], 2)
+# status fixtures: one file indexed, one whose path holds another version
+m.store(con, m.sha256_of(f"{d}/known.pdf"), os.path.realpath(f"{d}/known.pdf"), [dict(p1, md="x")], 3)
+m.store(con, "cd" * 32, os.path.realpath(f"{d}/changed.pdf"), [dict(p1, md="x")], 1)
+# similarity: one changed word in 600 is a near-duplicate, unrelated text is not
+words = [f"palavra{i}" for i in range(600)]
+orig = dict(p1, md=" ".join(words))
+near = dict(p1, md=" ".join(words[:300] + ["trocada"] + words[301:]))
+m.store(con, "11" * 32, f"{d}/orig.pdf", [orig], 1)
+m.store(con, "22" * 32, f"{d}/near.pdf", [near], 1)
+hits = m.similar_docs(con, "22" * 32)
+assert [h[1] for h in hits] == ["1111111"] and hits[0][0] >= 0.9, hits
+assert m.similar_docs(con, "ab" * 32) == [], "unrelated text is not similar"
+# two copies of one text, to merge from the shell
+for n in "ab":
+    m.store(con, m.sha256_of(f"{d}/copy{n}.pdf"), os.path.realpath(f"{d}/copy{n}.pdf"), [orig], 1)
 assert m.plain_text("PAM < 65 e FC > 100") == "PAM < 65 e FC > 100", "lone < and > are text"
 assert m.plain_text("<table><tr><td>CICr &gt; 50</td><td>7,5mg</td></tr></table>") == "CICr > 50 7,5mg", "table tags go"
 EOP
@@ -142,10 +199,35 @@ EOP
 "$W" read doc:abababa/page:2/block:5 --image -o "$T/fig.png" >/dev/null && [[ "$(cat "$T/fig.png")" == $'\x89PNGdata' ]] || fail "read --image"
 "$W" read doc:abababa/page:1/block:1 --image -o "$T/no.png" >/dev/null 2>&1 && fail "image from a block without one"
 "$W" read doc:ffff/page:1 >/dev/null 2>&1 && fail "unknown doc read"
-[[ "$("$W" list)" == "abababa"*"pages=2"*"blocks=2"*"images=1"* ]] || fail "list"
+"$W" list | grep -q $'^abababa\tpages=2\tblocks=2\timages=1\t' || fail "list"
+[[ "$("$W" status "$T/in/known.pdf")" == "indexed doc:"*" pages=3 "* ]] || fail "status of an indexed file"
+[[ "$("$W" status "$T/in/new.pdf")" == "not-indexed" ]] || fail "status of an unknown file"
+[[ "$("$W" status "$T/in/changed.pdf")" == "not-indexed"$'\n'"stale doc:cdcdcdc "* ]] || fail "status of a changed file"
+"$W" status "$T/in/new.pdf" >/dev/null || fail "not-indexed must exit 0"
+rc=0; "$W" status "$T/in/nope.pdf" >/dev/null 2>&1 || rc=$?
+[[ $rc -eq 2 ]] || fail "status of a missing file must exit 2"
 touch "$T/in/search"; ( cd "$T/in" && "$W" -f search >/dev/null 2>&1 ) && [[ -f "$T/in/search.md" ]] || fail "file named like a subcommand"
 mkdir -p "$T/in/list"; ( cd "$T/in" && "$W" list >/dev/null ) || fail "folder named list hijacked the subcommand"
-"$W" forget abababa && [[ -z "$("$W" list)" && -z "$("$W" search amicacina)" ]] || fail "forget"
+# merge: keep A, drop B; B's content becomes an alias of A
+ida="$("$W" status "$T/in/copya.pdf" | sed -E 's/^indexed doc:([0-9a-f]+) .*/\1/')"
+idb="$("$W" status "$T/in/copyb.pdf" | sed -E 's/^indexed doc:([0-9a-f]+) .*/\1/')"
+"$W" merge "$ida" "$ida" >/dev/null 2>&1 && fail "merge with itself"
+"$W" merge "$ida" fffffff >/dev/null 2>&1 && fail "merge with an unknown id"
+"$W" merge "$ida" "$idb" >/dev/null || fail "merge"
+[[ "$("$W" status "$T/in/copyb.pdf")" == "indexed doc:$ida "*" alias=yes" ]] || fail "status of a merged file"
+"$W" list | grep -q "^$idb" && fail "merged document still listed"
+"$W" list | grep -q "^$ida.*aliases=1" || fail "alias count"
+"$W" read "doc:$idb/page:1" >/dev/null 2>&1 && fail "read of a merged-away document"
+# scanning the aliased file again makes it a document of its own
+python3 -I - "$R" "$T/in" <<'EOP'
+import sys, os; sys.path.insert(0, sys.argv[1])
+import muocr_index as m
+con = m.connect(os.environ["MUOCR_DB"]); f = sys.argv[2] + "/copyb.pdf"
+m.store(con, m.sha256_of(f), os.path.realpath(f), [{"page": 1, "block": 1, "type": "text", "md": "novo", "images": []}], 1)
+EOP
+[[ "$("$W" status "$T/in/copyb.pdf")" != *"alias=yes" ]] || fail "re-scanned alias still an alias"
+"$W" forget "$ida" >/dev/null; [[ "$("$W" status "$T/in/copya.pdf")" == "not-indexed" ]] || fail "forget"
+"$W" forget abababa && ! "$W" list | grep -q '^abababa' && [[ -z "$("$W" search amicacina)" ]] || fail "forget"
 unset MUOCR_DB
 
 # a foreign muocr is neither overwritten nor removed
