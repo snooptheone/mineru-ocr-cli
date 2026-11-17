@@ -32,6 +32,10 @@ If one file in a batch fails, the others are still written, the failure is liste
 - `read` renders each block on its own, so rules that join blocks (a table that continues on the next page, a split paragraph) do not apply there; the `.md` file has them. The index keeps a copy of every figure: expect it to grow with the documents. `forget` removes a document, images included.
 - Unlike `mineru`'s own library (`mineru search`/`read`), nothing here needs `mineru server` or the managed parse server, which does not start on an 8 GB card. `watch`/`scan` are not implemented.
 
+## Agent skill
+
+`skills/muocr/SKILL.md` tells an agent when to use `muocr` and how to read long documents through the index. Copy `skills/muocr/` to `~/.claude/skills/` (or your agent's skills folder) to use it.
+
 ## Requirements
 
 `uv`, an NVIDIA GPU with 8 GB or more of free VRAM, and about 8 GB of disk for the environment. `muocr.sh` is the wrapper body; `install.sh` prepends the repo path and installs it, so run `install.sh` from a permanent clone and re-run it if you move the repo. `./test_scripts.sh` checks the scripts against a fake `uv`, and runs `test_index.py` (ingest, figure crop, block numbers) when `.venv` exists or `MUOCR_TEST_PY` points to the MinerU venv's python.
