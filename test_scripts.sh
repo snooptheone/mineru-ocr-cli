@@ -90,6 +90,9 @@ touch "$T/in/bad.pdf" "$T/in/good.pdf"
 "$W" -f "$T/in/bad.pdf" "$T/in/good.pdf" >/dev/null 2>&1 && fail "failure exited 0"
 [[ -f "$T/in/good.md" && ! -e "$T/in/bad.md" ]] || fail "partial results"
 
+# -o pointing at a folder is an error, not a file inside it
+"$W" -f -o "$T/in/sub" "$T/in/good.pdf" >/dev/null 2>&1 && fail "-o folder accepted"
+
 # -o creates missing folders
 "$W" -f -o "$T/new/dir/g.md" "$T/in/good.pdf" >/dev/null 2>&1 && [[ -f "$T/new/dir/g.md" ]] || fail "-o in a new folder"
 

@@ -30,6 +30,7 @@ for f in "$@"; do
   dir="."; [[ "$f" == */* ]] && dir="${f%/*}"
   d="${out:-$dir/$stem.md}"
   [[ "$d" -ef "$f" ]] && { echo "error: $f would overwrite itself" >&2; exit 1; }
+  [[ -d "$d" ]] && { echo "error: $d is a directory" >&2; exit 1; }
   # mineru-kit names its output after the input stem, so equal stems would clash in the temp dir
   # (this also catches two inputs that would write the same default .md).
   [[ -z "${seen[$stem]:-}" ]] || { echo "error: $f and ${seen[$stem]} share the name $stem" >&2; exit 1; }
