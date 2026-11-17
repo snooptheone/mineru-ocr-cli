@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Self-check for install.sh / uninstall.sh / muocr.sh: fake uv, temp HOME, repo path with special chars.
+# Self-check for install.sh / uninstall.sh / muocr.sh: fake uv and mineru-kit, temp HOME,
+# repo path with special chars.
 set -euo pipefail
 
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -9,24 +10,43 @@ trap 'rm -rf "$T"' EXIT
 R="$T/a\$b c"
 mkdir -p "$T/bin" "$T/home" "$R" "$T/in"
 cp "$SRC"/{install.sh,uninstall.sh,lib.sh,muocr.sh} "$R/"
-# fake uv: logs its args; for `mineru-kit parse` it writes <stem>.md with a base64 image into -o dir
+
+# fake mineru-kit: logs its args; `parse` writes <stem>.md (with a base64 image) into -o dir
+# for each input, except files named bad*, which make it exit 1; `models` tracks a marker file.
+cat > "$T/kit" <<'EOS'
+#!/bin/bash
+echo "mineru-kit $*" >> "$FAKE_LOG"
+case "$1 $2" in
+  "models verify") [[ -f "$FAKE_MODELS" ]]; exit ;;
+  "models download") touch "$FAKE_MODELS"; exit 0 ;;
+esac
+args=("$@"); for ((i = 0; i < ${#args[@]}; i++)); do [[ "${args[i]}" == -o ]] && out="${args[i+1]}"; done
+rc=0
+for a in "$@"; do
+  [[ -f "$a" ]] || continue
+  b="${a##*/}"; s="${b%.*}"
+  if [[ "$b" == bad* ]]; then rc=1; else echo "text ![](data:image/png;base64,AAAA) end" > "$out/$s.md"; fi
+done
+exit "$rc"
+EOS
+# fake uv: `sync --project X` creates X/.venv/bin/mineru-kit
 cat > "$T/bin/uv" <<'EOS'
 #!/bin/bash
 echo "uv $*" >> "$FAKE_LOG"
-[[ "$*" == *"mineru-kit parse"* ]] || exit 0
-args=("$@"); for ((i = 0; i < ${#args[@]}; i++)); do [[ "${args[i]}" == -o ]] && out="${args[i+1]}"; done
-for a in "$@"; do [[ -f "$a" ]] && { s="$(basename "${a%.*}")"; echo "text ![](data:image/png;base64,AAAA) end" > "$out/$s.md"; }; done
+if [[ "$1" == sync ]]; then mkdir -p "$3/.venv/bin"; cp "$FAKE_KIT" "$3/.venv/bin/mineru-kit"; fi
 exit 0
 EOS
-chmod +x "$T/bin/uv"
-export HOME="$T/home" FAKE_LOG="$T/log" PATH="$T/bin:$PATH"
+chmod +x "$T/bin/uv" "$T/kit"
+export HOME="$T/home" FAKE_LOG="$T/log" FAKE_KIT="$T/kit" FAKE_MODELS="$T/models" PATH="$T/bin:$PATH"
 W="$HOME/.local/bin/muocr"
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 bash "$R/install.sh" >/dev/null
 grep -q "mineru-kit models download --tier standard" "$FAKE_LOG" || fail "models not downloaded"
+: > "$FAKE_LOG"
 bash "$R/install.sh" >/dev/null || fail "install not idempotent"
+grep -q "models download" "$FAKE_LOG" && fail "install re-downloaded models that were present"
 
 # wrapper: fixed parameters, base64 kept, default output next to the input
 touch "$T/in/a.pdf" "$T/in/b.png"
@@ -35,6 +55,7 @@ touch "$T/in/a.pdf" "$T/in/b.png"
 grep -q -- "--tier standard --ocr-mode ocr" "$FAKE_LOG" || fail "tier/ocr flags"
 [[ "$(grep -c 'mineru-kit parse' "$FAKE_LOG")" == 1 ]] || fail "model must load once per run"
 [[ "$(cat "$T/in/a.md")" == "text ![](data:image/png;base64,AAAA) end" && -f "$T/in/b.md" ]] || fail "outputs"
+[[ -z "$(find "$T/in" -name '.muocr.*')" ]] || fail "temp dir left behind"
 
 # existing output: aborts without a terminal, -f overwrites
 "$W" "$T/in/a.pdf" >/dev/null 2>&1 && fail "overwrote without -f"
@@ -42,6 +63,24 @@ grep -q -- "--tier standard --ocr-mode ocr" "$FAKE_LOG" || fail "tier/ocr flags"
 "$W" -o "$T/o.md" "$T/in/a.pdf" "$T/in/b.png" >/dev/null 2>&1 && fail "-o with two inputs"
 mkdir "$T/in/sub"; touch "$T/in/sub/a.pdf"
 "$W" -f "$T/in/a.pdf" "$T/in/sub/a.pdf" >/dev/null 2>&1 && fail "same-stem inputs accepted"
+touch "$T/in/c.pdf" "$T/in/c.png"
+"$W" -f "$T/in/c.pdf" "$T/in/c.png" >/dev/null 2>&1 && fail "inputs writing the same .md accepted"
+
+# a file without extension in a folder with a dot keeps its folder
+mkdir "$T/in/dir.v1"; touch "$T/in/dir.v1/noext"
+"$W" -f "$T/in/dir.v1/noext" >/dev/null 2>&1 && [[ -f "$T/in/dir.v1/noext.md" ]] || fail "dot folder / no extension"
+
+# an input is never overwritten by its own output
+touch "$T/in/self.md"
+"$W" -f "$T/in/self.md" >/dev/null 2>&1 && fail "input overwrote itself"
+
+# one failing file does not cost the others, but the exit code says so
+touch "$T/in/bad.pdf" "$T/in/good.pdf"
+"$W" -f "$T/in/bad.pdf" "$T/in/good.pdf" >/dev/null 2>&1 && fail "failure exited 0"
+[[ -f "$T/in/good.md" && ! -e "$T/in/bad.md" ]] || fail "partial results"
+
+# -o creates missing folders
+"$W" -f -o "$T/new/dir/g.md" "$T/in/good.pdf" >/dev/null 2>&1 && [[ -f "$T/new/dir/g.md" ]] || fail "-o in a new folder"
 
 # a foreign muocr is neither overwritten nor removed
 rm "$W"; printf 'x\ny\n' > "$W"
@@ -51,7 +90,6 @@ bash "$R/uninstall.sh" >/dev/null 2>&1
 
 # uninstall removes ours, twice is fine, --purge drops .venv
 rm "$W"; bash "$R/install.sh" >/dev/null
-mkdir "$R/.venv"
 bash "$R/uninstall.sh" >/dev/null
 [[ ! -e "$W" && -d "$R/.venv" ]] || fail "plain uninstall"
 bash "$R/uninstall.sh" >/dev/null || fail "uninstall not idempotent"

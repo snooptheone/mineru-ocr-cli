@@ -14,7 +14,9 @@ The wrapper runs `mineru-kit parse <files> --tier standard --ocr-mode ocr`, so t
 
 If an output `.md` already exists, `muocr` asks before overwriting it; `-f` skips the question, and without a terminal it aborts. All checks run before the model loads. `-o` needs a single input, and two inputs with the same file name are rejected.
 
-MinerU embeds figures as base64 in the markdown, and `muocr` leaves them there, so the `.md` can be much larger than the text.
+MinerU embeds figures as base64 in the markdown, and `muocr` leaves them there, so the `.md` can be much larger than the text. The wrapper builds the output in a hidden `.muocr.*` folder next to the first output (not in `/tmp`, which is often a small tmpfs) and removes it on exit.
+
+If one file in a batch fails, the others are still written, the failure is listed, and the exit code is 1.
 
 ## Requirements
 
@@ -22,5 +24,7 @@ MinerU embeds figures as base64 in the markdown, and `muocr` leaves them there, 
 
 ## Notes
 
+- Only one GPU job at a time: vLLM takes most of an 8 GB card, so two `muocr` runs (or `muocr` plus another GPU job) at once run out of memory.
+- MinerU's downloader cannot pin a model revision. `install.sh` downloads the models only when `mineru-kit models verify --tier standard` fails, so re-running it never replaces models you already tested. They live in `~/.mineru/models`; `uninstall.sh` leaves them.
 - `mineru parse` with the managed local server did not start on an 8 GB card (the vLLM engine restarted until it gave up), so the wrapper uses `mineru-kit parse`, which runs the model in-process.
 - Loading the model takes minutes on the first run; a 4-page scan then took about 8 s of inference.

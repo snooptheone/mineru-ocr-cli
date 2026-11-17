@@ -20,16 +20,18 @@ shift $((OPTIND - 1))
 # All checks and questions run before the model loads (loading takes minutes).
 declare -A seen=()
 dests=()
+stems=()
 for f in "$@"; do
   [[ -f "$f" ]] || { echo "error: $f: no such file" >&2; exit 1; }
-  d="${out:-${f%.*}.md}"
-  [[ -z "${seen[$d]:-}" ]] || { echo "error: $f and ${seen[$d]} would both write $d" >&2; exit 1; }
-  seen[$d]="$f"
-  # mineru-kit names its output after the input stem, so equal stems would clash in the temp dir.
-  s="$(basename "${f%.*}")"
-  [[ -z "${seen[stem:$s]:-}" ]] || { echo "error: $f and ${seen[stem:$s]} share the name $s" >&2; exit 1; }
-  seen[stem:$s]="$f"
-  dests+=("$d")
+  base="${f##*/}"; stem="${base%.*}"   # strip the extension from the name only, never from the path
+  dir="."; [[ "$f" == */* ]] && dir="${f%/*}"
+  d="${out:-$dir/$stem.md}"
+  [[ "$d" != "$f" ]] || { echo "error: $f would overwrite itself" >&2; exit 1; }
+  # mineru-kit names its output after the input stem, so equal stems would clash in the temp dir
+  # (this also catches two inputs that would write the same default .md).
+  [[ -z "${seen[$stem]:-}" ]] || { echo "error: $f and ${seen[$stem]} share the name $stem" >&2; exit 1; }
+  seen[$stem]="$f"
+  dests+=("$d"); stems+=("$stem")
   if [[ -e "$d" && $force -eq 0 ]]; then
     [[ -t 0 ]] || { echo "error: $d exists (use -f to overwrite)" >&2; exit 1; }
     read -r -p "$d exists. Overwrite? [y/N] " ans
@@ -37,16 +39,26 @@ for f in "$@"; do
   fi
 done
 
-tmp="$(mktemp -d)"
+# The temp dir sits next to the first output: /tmp is often a small tmpfs and the
+# markdown carries base64 figures.
+mkdir -p "$(dirname "${dests[0]}")"
+tmp="$(mktemp -d -p "$(dirname "${dests[0]}")" .muocr.XXXXXX)"
 trap 'rm -rf "$tmp"' EXIT
-uv run --project "$REPO" mineru-kit parse "$@" --tier standard --ocr-mode ocr -o "$tmp" >&2
+
+# A failing file must not cost the others: keep going, copy what exists, report the rest.
+rc=0
+"$REPO/.venv/bin/mineru-kit" parse "$@" --tier standard --ocr-mode ocr -o "$tmp" >&2 || rc=$?
 
 # mineru-kit writes <tmp>/<stem>.md; figures stay embedded as base64.
 i=0
 for f in "$@"; do
-  stem="$(basename "${f%.*}")"
-  [[ -f "$tmp/$stem.md" ]] || { echo "error: no output for $f" >&2; exit 1; }
-  cp "$tmp/$stem.md" "${dests[$i]}"
-  echo "wrote ${dests[$i]}"
+  if [[ -f "$tmp/${stems[$i]}.md" ]]; then
+    mkdir -p "$(dirname "${dests[$i]}")"
+    cp "$tmp/${stems[$i]}.md" "${dests[$i]}"
+    echo "wrote ${dests[$i]}"
+  else
+    echo "error: no output for $f" >&2; rc=1
+  fi
   i=$((i + 1))
 done
+exit "$rc"

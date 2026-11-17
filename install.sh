@@ -20,10 +20,17 @@ fi
 echo "Syncing dependencies (torch, vllm etc., ~8 GB, this can take a while)..."
 uv sync --project "$REPO"
 
+# MinerU's downloader cannot pin a revision, so download only when the models are missing:
+# re-running install.sh never replaces models you already tested.
 # A stale HF token in the environment makes the download fail with
 # "OAuth token signature verification failed"; the models are public.
-echo "Downloading MinerU standard-tier models..."
-HF_HUB_DISABLE_IMPLICIT_TOKEN=1 uv run --project "$REPO" mineru-kit models download --tier standard
+KIT="$REPO/.venv/bin/mineru-kit"
+if "$KIT" models verify --tier standard >/dev/null 2>&1; then
+  echo "MinerU standard-tier models already present; not downloading."
+else
+  echo "Downloading MinerU standard-tier models..."
+  HF_HUB_DISABLE_IMPLICIT_TOKEN=1 "$KIT" models download --tier standard
+fi
 
 mkdir -p "$BIN_DIR"
 rm -f "$TARGET"
