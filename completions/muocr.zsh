@@ -10,7 +10,15 @@ _muocr() {
     '-o[output .md]:file:_files' '-p[pages to parse]:pages:' \
     '1: :->first' '*:: :->rest'
   case $state in
-    first) _alternative 'commands:command:(status search read list merge forget completions)' 'files:file:_files' ;;
+    first)
+      # Right after `muocr` with nothing typed: list options and subcommands, not every file in the directory. A custom tag: the standard `options` tag stays hidden until the word starts with a dash.
+      if [[ $CURRENT -eq 2 && -z $PREFIX ]]; then
+        local -a opts=('-f:overwrite outputs, redo indexed files' '-i:index the whole file' '-m:with -i, also write the .md' '-o:output .md' '-p:pages to parse' '--help:show help')
+        _describe -t muocr-options option opts
+        _describe -t commands command '(status search read list merge forget completions)'
+      else
+        _alternative 'commands:command:(status search read list merge forget completions)' 'files:file:_files'
+      fi ;;
     rest) case $line[1] in
       search) _arguments '-n[number of hits]:n:' '--doc[one document only]:id:_muocr_ids' ':query:' ;;
       read) _arguments '--image[save the figure crop]' '-o[file for --image]:file:_files' ':locator:' ;;
