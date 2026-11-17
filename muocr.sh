@@ -50,14 +50,14 @@ trap 'rm -rf "$tmp"' EXIT
 
 # A failing file must not cost the others: keep going, copy what exists, report the rest.
 rc=0
-"$KIT" parse "$@" --tier standard --ocr-mode ocr -o "$tmp" >&2 || rc=$?
+"$KIT" parse --tier standard --ocr-mode ocr -o "$tmp" -- "$@" >&2 || rc=$?
 
 # mineru-kit writes <tmp>/<stem>.md; figures stay embedded as base64.
 i=0
 for f in "$@"; do
   if [[ -f "$tmp/${stems[$i]}.md" ]]; then
     mkdir -p "$(dirname "${dests[$i]}")"
-    cp "$tmp/${stems[$i]}.md" "${dests[$i]}"
+    mv "$tmp/${stems[$i]}.md" "${dests[$i]}"
     echo "wrote ${dests[$i]}"
   else
     echo "error: no output for $f" >&2; rc=1

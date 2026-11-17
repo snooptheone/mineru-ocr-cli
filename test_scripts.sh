@@ -81,6 +81,10 @@ msg="$("$W" -f "$T/in/a.pdf" 2>&1 || true)"
 [[ "$msg" == *"install.sh again"* ]] || fail "missing venv message"
 mv "$R/.venv.off" "$R/.venv"
 
+# a file name starting with "-" is a file, not an option
+touch "$T/in/-d.pdf"
+( cd "$T/in" && "$W" -f -- -d.pdf >/dev/null 2>&1 ) && [[ -f "$T/in/-d.md" ]] || fail "dash file name"
+
 # one failing file does not cost the others, but the exit code says so
 touch "$T/in/bad.pdf" "$T/in/good.pdf"
 "$W" -f "$T/in/bad.pdf" "$T/in/good.pdf" >/dev/null 2>&1 && fail "failure exited 0"
