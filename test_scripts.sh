@@ -96,6 +96,14 @@ touch "$T/in/bad.pdf" "$T/in/good.pdf"
 # -o creates missing folders
 "$W" -f -o "$T/new/dir/g.md" "$T/in/good.pdf" >/dev/null 2>&1 && [[ -f "$T/new/dir/g.md" ]] || fail "-o in a new folder"
 
+# help: detailed on -h/--help (exit 0, stdout), shown on a usage error (exit 2, stderr), works without a venv
+[[ "$("$W" --help)" == *"-p PAGES"*"INDEX"*"MUOCR_DB"* ]] || fail "--help text"
+[[ "$("$W" -h)" == "$("$W" --help)" ]] || fail "-h differs from --help"
+msg="$("$W" 2>&1 >/dev/null)" && fail "no arguments exited 0"
+[[ "$msg" == *"PARSE OPTIONS"* ]] || fail "usage error should print the help"
+mv "$R/.venv" "$R/.venv.off"; "$W" --help >/dev/null 2>&1 || fail "--help needs the venv"; mv "$R/.venv.off" "$R/.venv"
+"$W" search --help 2>&1 | grep -q "prefix" || fail "search --help"
+
 # -p goes to mineru-kit as --pages; -i asks for middle_json, otherwise markdown
 : > "$FAKE_LOG"
 "$W" -f -p 2-3 "$T/in/good.pdf" >/dev/null 2>&1

@@ -7,6 +7,7 @@ Installer for `muocr`: [MinerU](https://github.com/opendatalab/MinerU) 4.x with 
 muocr document.pdf            # writes document.md next to it
 muocr -o notes/x.md document.pdf
 muocr -f docs/*.pdf           # one .md per file; the model loads once per run
+muocr --help                  # every option, the index commands and examples
 muocr -p 1-10 -i book.pdf     # pages 1-10 only (PDF only); -i also adds them to the local search index
 muocr search "amicacina"      # doc:ab12cd3/page:4/block:7  text  ...dose de [amicacina]...
 muocr read doc:ab12cd3/page:4 # markdown of one page (or .../block:7 for one block)

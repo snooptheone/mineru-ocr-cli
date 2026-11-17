@@ -1,11 +1,63 @@
 # Body of the `muocr` wrapper; install.sh prepends the shebang, marker and REPO=<path>.
-# muocr [-f] [-i] [-p PAGES] [-o OUT.md] FILE...   PDF or image in, markdown out (MinerU standard tier, forced OCR).
+# muocr [-f] [-i] [-p PAGES] [-o OUT.md] FILE...   (see --help) PDF or image in, markdown out (MinerU standard tier, forced OCR).
 # muocr search|read|list|forget ...                 query the local index that -i fills.
 set -euo pipefail
 export HF_HUB_DISABLE_IMPLICIT_TOKEN=1   # a stale HF token breaks the model load
 # Silence third-party noise (transformers rope/use_fast notices, Python FutureWarnings, the
 # torch NCCL exit warning, vLLM INFO lines). Errors still show.
 export TRANSFORMERS_VERBOSITY=error PYTHONWARNINGS=ignore TORCH_CPP_LOG_LEVEL=ERROR VLLM_LOGGING_LEVEL=WARNING
+
+help_text() {
+  cat <<'EOF'
+muocr: OCR a PDF or image into markdown with MinerU (standard tier, forced OCR, local GPU).
+
+USAGE
+  muocr [OPTIONS] FILE...                     parse files; FILE.pdf writes FILE.md next to it
+  muocr search QUERY [-n N] [--doc ID]        search the local index
+  muocr read LOCATOR [--image -o FILE]        print a page or block from the index
+  muocr list                                  list indexed documents
+  muocr forget ID                             remove a document from the index
+
+PARSE OPTIONS
+  -f           overwrite existing outputs without asking. Without a terminal an existing
+               output aborts the run unless -f is given.
+  -o OUT.md    write to OUT.md instead of FILE.md (needs a single input file).
+  -p PAGES     parse only these pages: 1-5,8 or r3-r1 (counted from the end). PDF only.
+  -i           also add the result to the local search index (see below).
+  -h, --help   show this help.
+
+  Figures stay embedded in the .md as base64, so the file can be much larger than the text.
+  If one file of a batch fails the others are still written and the exit code is 1.
+
+INDEX (filled by -i; the commands below only read it, except forget)
+  search QUERY     full-text search over blocks. Ignores case and accents; the last word
+                   matches as a prefix. Prints: LOCATOR, block type, snippet.
+    -n N           number of hits (default 10)
+    --doc ID       search one document only
+  read LOCATOR     print a page or one block as markdown.
+                   LOCATOR is doc:ID/page:N or doc:ID/page:N/block:M (block = position in the page).
+    --image -o FILE  save the stored crop of a figure, table or equation block to FILE
+  list             one line per document: id, pages, blocks, images, path
+  forget ID        drop a document from the index, images included
+
+ENVIRONMENT
+  MUOCR_DB         index file (default ~/.local/share/muocr/index.db)
+
+EXAMPLES
+  muocr scan.pdf                           scan.pdf -> scan.md
+  muocr -f -o out/x.md scan.pdf            overwrite out/x.md
+  muocr -f -p 1-10 -i book.pdf             pages 1-10, also indexed (prints "indexed doc:ID ...")
+  muocr search "amicacina" -n 5
+  muocr read doc:ab12cd3/page:4
+  muocr read doc:ab12cd3/page:4/block:7 --image -o fig.jpg
+
+NOTES
+  One GPU job at a time: a second muocr (or another GPU job) at once runs out of VRAM.
+  The first run loads the model, which takes minutes. Nothing leaves the machine.
+EOF
+}
+usage() { help_text >&2; exit 2; }
+case "${1:-}" in -h|--help) help_text; exit 0 ;; esac
 
 KIT="$REPO/.venv/bin/mineru-kit"
 [[ -x "$KIT" ]] || { echo "error: $KIT not found; run $REPO/install.sh again" >&2; exit 1; }
@@ -15,18 +67,13 @@ IDX=("$REPO/.venv/bin/python" -W ignore "$REPO/muocr_index.py" --db "$DB")  # no
 # A file literally named like a subcommand is still a file.
 case "${1:-}" in search|read|list|forget) [[ -f "$1" ]] || exec "${IDX[@]}" "$@" ;; esac
 
-usage() {
-  echo "usage: muocr [-f] [-i] [-p PAGES] [-o OUT.md] FILE..." >&2
-  echo "       muocr search QUERY [-n N] [--doc ID] | read doc:ID/page:N[/block:M] [--image -o FILE] | list | forget ID" >&2
-  exit 2
-}
-
 force=0; out=""; index=0; pages=""
-while getopts ":fio:p:" opt; do
+while getopts ":fio:p:h" opt; do
   case "$opt" in
     f) force=1 ;;
     i) index=1 ;;
     p) pages="$OPTARG" ;;
+    h) help_text; exit 0 ;;
     o) out="$OPTARG" ;;
     *) usage ;;
   esac
