@@ -2,6 +2,9 @@
 # muocr [-f] [-o OUT.md] FILE...   PDF or image in, markdown out (MinerU standard tier, forced OCR).
 set -euo pipefail
 export HF_HUB_DISABLE_IMPLICIT_TOKEN=1   # a stale HF token breaks the model load
+# Silence third-party noise (transformers rope/use_fast notices, Python FutureWarnings, the
+# torch NCCL exit warning, vLLM INFO lines). Errors still show.
+export TRANSFORMERS_VERBOSITY=error PYTHONWARNINGS=ignore TORCH_CPP_LOG_LEVEL=ERROR VLLM_LOGGING_LEVEL=WARNING
 
 KIT="$REPO/.venv/bin/mineru-kit"
 [[ -x "$KIT" ]] || { echo "error: $KIT not found; run $REPO/install.sh again" >&2; exit 1; }
