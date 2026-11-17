@@ -11,7 +11,7 @@ description: OCR a scanned PDF or an image to markdown with the local `muocr` co
 
 - Scanned PDF, photo of a page, screenshot: use `muocr`.
 - PDF with a real text layer: try `pdftotext` first. It is instant and needs no GPU.
-- Word, Excel, HTML and other formats: not supported. Read them directly.
+- Word, Excel, HTML and other formats: `muocr` cannot read them. Convert first (for example `soffice --headless --convert-to pdf`), then use `pdftotext`.
 - Looking for something in documents already indexed: `muocr search`, no new parse.
 
 ## Commands
@@ -32,9 +32,9 @@ Without a terminal an existing output file makes `muocr` fail unless you pass `-
 
 ## Reading a long document
 
-1. Index the first slice: `muocr -f -p 1-10 -i book.pdf`. After the model loads, a page takes a few seconds (the first load takes minutes).
+1. Index the first slice: `muocr -f -p 1-10 -i book.pdf`. After the model loads, a page takes a few seconds (the first load takes minutes). The command prints `indexed doc:ID (N blocks, M images)` on stderr; `muocr list` shows the IDs again. Keep the `ID`: `read` needs it.
 2. Look at it with `muocr read doc:ID/page:N` or `muocr search`. Do not open the `.md` whole: figures are embedded as base64 and can make it huge. If you must, `grep -v 'base64,'`.
-3. Need more? `muocr -f -p 11-20 -i book.pdf`. Slices accumulate in the index. Re-indexing a page replaces it.
+3. Need more? `muocr -f -p 11-20 -i book.pdf`. Slices accumulate in the index, and re-indexing a page replaces it. A page outside the indexed slices fails with `error: nothing indexed at ...`: index it first. The `book.md` file holds only the last slice; the index holds all of them.
 4. Cite with the locator `doc:ID/page:N/block:M`. The block number is the block's position in the page, and `search` and `read` print the same numbers.
 
 `read` shows a figure as `![figure](doc:ID/page:N/block:M)`. Fetch it with `--image -o FILE` and look at the file only when the text is not enough. Tables are HTML in the markdown; their crop is also stored, which helps when OCR of a table looks wrong.
@@ -46,6 +46,6 @@ Without a terminal an existing output file makes `muocr` fail unless you pass `-
 - `-p` works for PDFs only. An image input with `-p` fails with MinerU's own message.
 - Never switch to MinerU's remote service. `muocr` does not expose it, and private documents must stay local.
 - The index is at `$MUOCR_DB` (default `~/.local/share/muocr/index.db`). Search ignores case and accents; the last word matches as a prefix.
-- A killed run can leave `.muocr.*` folders next to the output: `rm -rf .muocr.*`.
+- A killed run can leave hidden `.muocr.*` folders next to the output. Delete them from that folder only, after listing them.
 - If one file of a batch fails, the others are still written and the exit code is 1.
 - If `muocr` says `.venv/bin/mineru-kit not found`, the repo moved: run its `install.sh` again.

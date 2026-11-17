@@ -1,10 +1,12 @@
 """Ingest test for muocr_index.py. Needs the muocr venv (mineru, docvortex, Pillow); run:
     .venv/bin/python -I test_index.py <repo dir>
 """
+import atexit
 import contextlib
 import io
 import json
 import os
+import shutil
 import sys
 import tempfile
 
@@ -14,6 +16,7 @@ import muocr_index as m  # noqa: E402
 from PIL import Image  # noqa: E402
 
 T = tempfile.mkdtemp()
+atexit.register(shutil.rmtree, T, True)
 pdf, db, md_out = f"{T}/doc.pdf", f"{T}/i.db", f"{T}/doc.md"
 
 

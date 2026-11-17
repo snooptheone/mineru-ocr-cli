@@ -38,7 +38,7 @@ If one file in a batch fails, the others are still written, the failure is liste
 
 ## Requirements
 
-`uv`, an NVIDIA GPU with 8 GB or more of free VRAM, and about 8 GB of disk for the environment. `muocr.sh` is the wrapper body; `install.sh` prepends the repo path and installs it, so run `install.sh` from a permanent clone and re-run it if you move the repo. `./test_scripts.sh` checks the scripts against a fake `uv`, and runs `test_index.py` (ingest, figure crop, block numbers) when `.venv` exists or `MUOCR_TEST_PY` points to the MinerU venv's python.
+`uv`, an NVIDIA GPU with 8 GB or more of free VRAM, and about 8 GB of disk for the environment. `muocr.sh` is the wrapper body; `install.sh` prepends the repo path and installs it, so run `install.sh` from a permanent clone and re-run it if you move the repo or pull changes to `muocr.sh` (`muocr_index.py` is read from the repo, so an old wrapper can fall out of step with a new helper). `./test_scripts.sh` checks the scripts against a fake `uv`, and runs `test_index.py` (ingest, figure crop, block numbers) when `.venv` exists or `MUOCR_TEST_PY` points to the MinerU venv's python.
 
 ## Notes
 
