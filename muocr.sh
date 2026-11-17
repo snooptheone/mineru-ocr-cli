@@ -19,6 +19,7 @@ USAGE
   muocr list                                  list indexed documents
   muocr merge KEEP_ID DROP_ID                 two indexed documents are the same file
   muocr forget ID                             remove a document from the index
+  muocr completions bash|zsh|fish             print the shell completion script
 
 PARSE OPTIONS
   -f           overwrite existing outputs without asking. Without a terminal an existing
@@ -69,6 +70,7 @@ EXAMPLES
   muocr search "amicacina" -n 5
   muocr read doc:ab12cd3/page:4
   muocr read doc:ab12cd3/page:4/block:7 --image -o fig.jpg
+  muocr completions fish > ~/.config/fish/completions/muocr.fish
 
 NOTES
   One GPU job at a time: a second muocr (or another GPU job) at once runs out of VRAM.
@@ -77,6 +79,14 @@ EOF
 }
 usage() { help_text >&2; exit 2; }
 case "${1:-}" in -h|--help) help_text; exit 0 ;; esac
+
+# Shell completion scripts ship in the repo; this needs no venv. A file literally named `completions` is still a file.
+if [[ "${1:-}" == completions && ! -f completions ]]; then
+  case "${2:-}" in
+    bash|zsh|fish) cat "$REPO/completions/muocr.$2"; exit 0 ;;
+    *) echo "usage: muocr completions bash|zsh|fish" >&2; exit 2 ;;
+  esac
+fi
 
 KIT="$REPO/.venv/bin/mineru-kit"
 [[ -x "$KIT" ]] || { echo "error: $KIT not found; run $REPO/install.sh again" >&2; exit 1; }

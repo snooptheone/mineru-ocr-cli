@@ -9,7 +9,7 @@ trap 'rm -rf "$T"' EXIT
 
 R="$T/a\$b c"
 mkdir -p "$T/bin" "$T/home" "$R" "$T/in"
-cp "$SRC"/{install.sh,uninstall.sh,lib.sh,muocr.sh,muocr_index.py} "$R/"
+cp "$SRC"/{install.sh,uninstall.sh,lib.sh,muocr.sh,muocr_index.py} "$R/"; cp -r "$SRC/completions" "$R/"
 
 # fake mineru-kit: logs its args; `parse` writes <stem>.md (with a base64 image), or <stem>.json with
 # --format middle_json, into the -o dir for each input, except files named bad*, which make it exit 1;
@@ -52,6 +52,19 @@ grep -q "mineru-kit models download --tier standard" "$FAKE_LOG" || fail "models
 : > "$FAKE_LOG"
 bash "$R/install.sh" >/dev/null || fail "install not idempotent"
 grep -q "models download" "$FAKE_LOG" && fail "install re-downloaded models that were present"
+
+# completions: one script per shell, valid syntax; an unknown shell is a usage error
+for sh in bash zsh fish; do
+  "$W" completions $sh > "$T/c.$sh" || fail "completions $sh"
+  [[ -s "$T/c.$sh" ]] || fail "completions $sh empty"
+  command -v $sh >/dev/null || continue
+  case $sh in fish) fish --no-execute "$T/c.fish" ;; *) $sh -n "$T/c.$sh" ;; esac || fail "completions $sh syntax"
+done
+# bash completion keeps a file name with a space as one candidate
+mkdir -p "$T/sp"; touch "$T/sp/my scan.pdf"
+got="$(cd "$T/sp" && source "$T/c.bash" && COMP_WORDS=(muocr -i my) COMP_CWORD=2 && _muocr && printf '%s\n' "${COMPREPLY[@]}")"
+[[ "$got" == "my scan.pdf" ]] || fail "bash completion split a name with a space: $got"
+"$W" completions powershell >/dev/null 2>&1 && fail "unknown shell accepted"
 
 # wrapper: fixed parameters, base64 kept, default output next to the input
 touch "$T/in/a.pdf" "$T/in/b.png"
