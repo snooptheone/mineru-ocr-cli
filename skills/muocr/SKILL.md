@@ -42,7 +42,7 @@ muocr forget ab12cd3           # remove one from the index, images included
 muocr --help                   # every option
 ```
 
-`-i` always indexes the whole file and refuses `-p`. Without a terminal an existing `.md` makes `muocr` fail unless you pass `-f`. With `-i` alone no `.md` is written, so nothing can be overwritten.
+`-i` always indexes the whole file and refuses `-p`. Without a terminal an existing `.md` makes `muocr` fail unless you pass `-f`. With `-i` alone no `.md` is written, so nothing can be overwritten. `muocr -i` itself skips files already indexed (checked by content, no OCR); `-f` forces a redo.
 
 ## Reading a document
 

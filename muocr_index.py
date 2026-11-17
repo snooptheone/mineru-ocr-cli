@@ -307,6 +307,7 @@ def main(argv=None):
     r.add_argument("-o", dest="out", help="file for --image")
     st = sub.add_parser("status", help="is this file indexed? prints `indexed doc:ID ...` or `not-indexed` (exit 0)")
     st.add_argument("file", help="the PDF or image to look up (matched by content)")
+    st.add_argument("--sha", help="(internal) the file's sha256, when the caller already has it")
     sub.add_parser("list", help="list indexed documents")
     sub.add_parser("check", help="(internal) exit 0 if the index can be opened and written")
     mg = sub.add_parser("merge", help="two indexed documents are the same file: keep one, drop the other")
@@ -317,6 +318,7 @@ def main(argv=None):
     i = sub.add_parser("ingest", help="(internal) index one parsed file")
     i.add_argument("--src", required=True)
     i.add_argument("--json", required=True)
+    i.add_argument("--sha", help="(internal) sha256 of --src, when the caller already has it")
     i.add_argument("--md-out", help="also write the full markdown here")
     a = ap.parse_args(argv)
 
@@ -332,7 +334,7 @@ def main(argv=None):
         if not os.path.isfile(a.file):
             print(f"error: {a.file}: no such file", file=sys.stderr)
             sys.exit(2)
-        print(status(con, sha256_of(a.file), os.path.realpath(a.file)))
+        print(status(con, a.sha or sha256_of(a.file), os.path.realpath(a.file)))
     elif a.cmd == "check":
         try:
             con.execute("INSERT INTO aliases VALUES('check', 'check')")  # a real write, undone below
@@ -351,7 +353,7 @@ def main(argv=None):
         if a.md_out:
             with open(a.md_out, "w", encoding="utf-8") as fh:
                 fh.write(md)
-        sha = sha256_of(a.src)
+        sha = a.sha or sha256_of(a.src)
         sid = store(con, sha, os.path.realpath(a.src), blocks, pages)
         n_img = sum(len(b["images"]) for b in blocks)
         print(f"indexed doc:{sid} ({len(blocks)} blocks, {n_img} images)", file=sys.stderr)

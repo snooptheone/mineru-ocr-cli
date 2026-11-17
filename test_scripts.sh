@@ -142,6 +142,9 @@ import sys
 a = sys.argv
 if "--md-out" in a:
     open(a[a.index("--md-out") + 1], "w").write("stub md")
+if "status" in a:
+    print("indexed doc:stub pages=1 blocks=0 images=0 parsed=x path=y" if __import__("os").path.exists(a[-1] + ".done") else "not-indexed")
+    sys.exit(0)
 print("indexed doc:stub (0 blocks, 0 images)", file=sys.stderr)
 EOS
 rm -f "$T/in/good.md"
@@ -151,6 +154,14 @@ rm -f "$T/in/good.md"
 "$W" -i -m "$T/in/good.pdf" >/dev/null 2>&1 && [[ "$(cat "$T/in/good.md")" == "stub md" ]] || fail "-i -m"
 "$W" -i "$T/in/good.pdf" >/dev/null 2>&1 || fail "-i must not ask to overwrite a .md it does not write"
 "$W" -i -o "$T/o.md" "$T/in/good.pdf" >/dev/null 2>&1 && fail "-i -o without -m accepted"
+# already indexed: skipped without running mineru-kit; -f redoes it; -m still parses when the .md is missing
+touch "$T/in/good.pdf.done"; rm -f "$T/in/good.md"; : > "$FAKE_LOG"
+"$W" -i "$T/in/good.pdf" >/dev/null 2>&1 || fail "-i on an indexed file failed"
+[[ ! -s "$FAKE_LOG" ]] || fail "-i re-ran the OCR on an indexed file"
+"$W" -i -f "$T/in/good.pdf" >/dev/null 2>&1; grep -q parse "$FAKE_LOG" || fail "-i -f did not re-run the OCR"
+: > "$FAKE_LOG"; "$W" -i -m "$T/in/good.pdf" >/dev/null 2>&1; grep -q parse "$FAKE_LOG" || fail "-i -m skipped a missing .md"
+: > "$FAKE_LOG"; "$W" -i -m "$T/in/good.pdf" >/dev/null 2>&1; [[ ! -s "$FAKE_LOG" ]] || fail "-i -m re-ran with .md present"
+rm -f "$T/in/good.pdf.done" "$T/in/good.md"
 mv "$R/muocr_index.py.real" "$R/muocr_index.py"
 
 # local index: seeded through the helper, queried through the wrapper

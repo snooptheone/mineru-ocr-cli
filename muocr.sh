@@ -22,12 +22,14 @@ USAGE
 
 PARSE OPTIONS
   -f           overwrite existing outputs without asking. Without a terminal an existing
-               output aborts the run unless -f is given.
+               output aborts the run unless -f is given. With -i, also re-OCR files already
+               in the index.
   -o OUT.md    write to OUT.md instead of FILE.md (needs a single input file).
   -p PAGES     parse only these pages: 1-5,8 or r3-r1 (counted from the end). PDF only.
                Not allowed with -i.
   -i           index the WHOLE file in the local search index (see below). With -i alone no
                .md is written; add -m for that. Re-running -i replaces the stored version.
+               A file already in the index (same content) is skipped with no OCR; -f redoes it.
                If the text matches an indexed document (90%+), it prints "similar doc:ID score=...".
   -m           with -i, also write the .md (without -i the .md is always written).
   -h, --help   show this help.
@@ -105,19 +107,31 @@ md=1; [[ $index -eq 1 && $md_flag -eq 0 ]] && md=0
 [[ $md -eq 1 || -z "$out" ]] || { echo "error: -o needs -m when -i is used" >&2; exit 2; }
 
 # All checks and questions run before the model loads (loading takes minutes).
+# With -i, a file whose content is already indexed is skipped here (-f redoes it); with -m it is
+# still parsed when its .md is missing. The sha256 is taken once and reused by status and ingest.
 declare -A seen=()
+files=()
 dests=()
 stems=()
+shas=()
 for f in "$@"; do
   [[ -f "$f" ]] || { echo "error: $f: no such file" >&2; exit 1; }
   base="${f##*/}"; stem="${base%.*}"   # strip the extension from the name only, never from the path
   dir="."; [[ "$f" == */* ]] && dir="${f%/*}"
   d="${out:-$dir/$stem.md}"
+  sha=""
+  if [[ $index -eq 1 ]]; then
+    sha="$(sha256sum -- "$f")"; sha="${sha%% *}"
+    if [[ $force -eq 0 ]] && st="$("${IDX[@]}" status --sha "$sha" "$f" 2>/dev/null)" && [[ "$st" == indexed* ]] \
+       && [[ $md -eq 0 || -e "$d" ]]; then
+      echo "skipped $f: already ${st%%$'\n'*} (use -f to redo)" >&2; continue
+    fi
+  fi
   # mineru-kit names its output after the input stem, so equal stems would clash in the temp dir
   # (this also catches two inputs that would write the same default .md).
   [[ -z "${seen[$stem]:-}" ]] || { echo "error: $f and ${seen[$stem]} share the name $stem" >&2; exit 1; }
   seen[$stem]="$f"
-  dests+=("$d"); stems+=("$stem")
+  files+=("$f"); dests+=("$d"); stems+=("$stem"); shas+=("$sha")
   [[ $md -eq 1 ]] || continue   # index only: no .md will be written, so nothing to overwrite
   [[ "$d" -ef "$f" ]] && { echo "error: $f would overwrite itself" >&2; exit 1; }
   [[ -d "$d" ]] && { echo "error: $d is a directory" >&2; exit 1; }
@@ -127,6 +141,7 @@ for f in "$@"; do
     [[ "$ans" == [yY]* ]] || { echo "aborted" >&2; exit 1; }
   fi
 done
+(( ${#files[@]} )) || { echo "Nothing to parse: everything is already indexed." >&2; exit 0; }
 
 # Check the index now: a bad or read-only MUOCR_DB must fail before the OCR runs, not after it.
 if [[ $index -eq 1 ]]; then "${IDX[@]}" check || exit 1; fi
@@ -147,14 +162,14 @@ trap 'rm -rf "$tmp"' EXIT
 rc=0
 fmt=markdown; [[ $index -eq 1 ]] && fmt=middle_json
 extra=(); [[ -n "$pages" ]] && extra=(--pages "$pages")
-"$KIT" parse --tier standard --ocr-mode ocr --format "$fmt" "${extra[@]}" -o "$tmp" -- "$@" >&2 || rc=$?
+"$KIT" parse --tier standard --ocr-mode ocr --format "$fmt" "${extra[@]}" -o "$tmp" -- "${files[@]}" >&2 || rc=$?
 
 i=0
-for f in "$@"; do
+for f in "${files[@]}"; do
   stem="${stems[$i]}"
   if [[ $index -eq 1 ]]; then
     md_args=(); [[ $md -eq 1 ]] && md_args=(--md-out "$tmp/$stem.md")
-    if [[ ! -f "$tmp/$stem.json" ]] || ! "${IDX[@]}" ingest --src "$f" --json "$tmp/$stem.json" "${md_args[@]}" >&2; then
+    if [[ ! -f "$tmp/$stem.json" ]] || ! "${IDX[@]}" ingest --src "$f" --sha "${shas[$i]}" --json "$tmp/$stem.json" "${md_args[@]}" >&2; then
       echo "error: no index for $f" >&2; rc=1; i=$((i + 1)); continue
     fi
   fi
