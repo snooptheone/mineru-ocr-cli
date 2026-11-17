@@ -14,7 +14,7 @@ The wrapper runs `mineru-kit parse <files> --tier standard --ocr-mode ocr`, so t
 
 If an output `.md` already exists, `muocr` asks before overwriting it; `-f` skips the question, and without a terminal it aborts. All checks run before the model loads. `-o` needs a single input, and two inputs with the same file name are rejected.
 
-MinerU embeds figures as base64 in the markdown; `muocr` replaces them with `(image)` to keep the file small, so figures are not kept.
+MinerU embeds figures as base64 in the markdown, and `muocr` leaves them there, so the `.md` can be much larger than the text.
 
 ## Requirements
 

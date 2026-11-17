@@ -28,13 +28,13 @@ bash "$R/install.sh" >/dev/null
 grep -q "mineru-kit models download --tier standard" "$FAKE_LOG" || fail "models not downloaded"
 bash "$R/install.sh" >/dev/null || fail "install not idempotent"
 
-# wrapper: fixed parameters, base64 stripped, default output next to the input
+# wrapper: fixed parameters, base64 kept, default output next to the input
 touch "$T/in/a.pdf" "$T/in/b.png"
 : > "$FAKE_LOG"
 "$W" "$T/in/a.pdf" "$T/in/b.png" >/dev/null 2>&1
 grep -q -- "--tier standard --ocr-mode ocr" "$FAKE_LOG" || fail "tier/ocr flags"
 [[ "$(grep -c 'mineru-kit parse' "$FAKE_LOG")" == 1 ]] || fail "model must load once per run"
-[[ "$(cat "$T/in/a.md")" == "text ![](image) end" && -f "$T/in/b.md" ]] || fail "outputs"
+[[ "$(cat "$T/in/a.md")" == "text ![](data:image/png;base64,AAAA) end" && -f "$T/in/b.md" ]] || fail "outputs"
 
 # existing output: aborts without a terminal, -f overwrites
 "$W" "$T/in/a.pdf" >/dev/null 2>&1 && fail "overwrote without -f"

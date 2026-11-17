@@ -41,12 +41,12 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 uv run --project "$REPO" mineru-kit parse "$@" --tier standard --ocr-mode ocr -o "$tmp" >&2
 
-# mineru-kit writes <tmp>/<stem>.md; drop the base64 image payloads it embeds.
+# mineru-kit writes <tmp>/<stem>.md; figures stay embedded as base64.
 i=0
 for f in "$@"; do
   stem="$(basename "${f%.*}")"
   [[ -f "$tmp/$stem.md" ]] || { echo "error: no output for $f" >&2; exit 1; }
-  sed -E 's/\(data:image[^)]*\)/(image)/g' "$tmp/$stem.md" > "${dests[$i]}"
+  cp "$tmp/$stem.md" "${dests[$i]}"
   echo "wrote ${dests[$i]}"
   i=$((i + 1))
 done
