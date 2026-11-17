@@ -77,7 +77,8 @@ touch "$T/in/self.md"
 
 # a moved repo gives a clear message, not "No such file"
 mv "$R/.venv" "$R/.venv.off"
-"$W" -f "$T/in/a.pdf" 2>&1 | grep -q "run .*install.sh again" || fail "missing venv message"
+msg="$("$W" -f "$T/in/a.pdf" 2>&1 || true)"
+[[ "$msg" == *"install.sh again"* ]] || fail "missing venv message"
 mv "$R/.venv.off" "$R/.venv"
 
 # one failing file does not cost the others, but the exit code says so
