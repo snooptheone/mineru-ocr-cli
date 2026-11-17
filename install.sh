@@ -25,6 +25,7 @@ uv sync --project "$REPO"
 # A stale HF token in the environment makes the download fail with
 # "OAuth token signature verification failed"; the models are public.
 KIT="$REPO/.venv/bin/mineru-kit"
+[[ -x "$KIT" ]] || { echo "error: $KIT missing after uv sync (is UV_PROJECT_ENVIRONMENT set?)" >&2; exit 1; }
 if "$KIT" models verify --tier standard >/dev/null 2>&1; then
   echo "MinerU standard-tier models already present; not downloading."
 else

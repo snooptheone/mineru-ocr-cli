@@ -73,6 +73,12 @@ mkdir "$T/in/dir.v1"; touch "$T/in/dir.v1/noext"
 # an input is never overwritten by its own output
 touch "$T/in/self.md"
 "$W" -f "$T/in/self.md" >/dev/null 2>&1 && fail "input overwrote itself"
+( cd "$T/in" && "$W" -f self.md >/dev/null 2>&1 ) && fail "relative input overwrote itself"
+
+# a moved repo gives a clear message, not "No such file"
+mv "$R/.venv" "$R/.venv.off"
+"$W" -f "$T/in/a.pdf" 2>&1 | grep -q "run .*install.sh again" || fail "missing venv message"
+mv "$R/.venv.off" "$R/.venv"
 
 # one failing file does not cost the others, but the exit code says so
 touch "$T/in/bad.pdf" "$T/in/good.pdf"

@@ -14,7 +14,7 @@ The wrapper runs `mineru-kit parse <files> --tier standard --ocr-mode ocr`, so t
 
 If an output `.md` already exists, `muocr` asks before overwriting it; `-f` skips the question, and without a terminal it aborts. All checks run before the model loads. `-o` needs a single input, and two inputs with the same file name are rejected.
 
-MinerU embeds figures as base64 in the markdown, and `muocr` leaves them there, so the `.md` can be much larger than the text. The wrapper builds the output in a hidden `.muocr.*` folder next to the first output (not in `/tmp`, which is often a small tmpfs) and removes it on exit.
+MinerU embeds figures as base64 in the markdown, and `muocr` leaves them there, so the `.md` can be much larger than the text. The wrapper builds the output in a hidden `.muocr.*` folder next to the first output (not in `/tmp`, which is often a small tmpfs) and removes it on exit. After a `kill -9` or a power cut it stays behind (it may hold tens of MB of base64): delete it with `rm -rf .muocr.*`.
 
 If one file in a batch fails, the others are still written, the failure is listed, and the exit code is 1.
 

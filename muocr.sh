@@ -3,6 +3,9 @@
 set -euo pipefail
 export HF_HUB_DISABLE_IMPLICIT_TOKEN=1   # a stale HF token breaks the model load
 
+KIT="$REPO/.venv/bin/mineru-kit"
+[[ -x "$KIT" ]] || { echo "error: $KIT not found; run $REPO/install.sh again" >&2; exit 1; }
+
 usage() { echo "usage: muocr [-f] [-o OUT.md] FILE..." >&2; exit 2; }
 
 force=0; out=""
@@ -26,7 +29,7 @@ for f in "$@"; do
   base="${f##*/}"; stem="${base%.*}"   # strip the extension from the name only, never from the path
   dir="."; [[ "$f" == */* ]] && dir="${f%/*}"
   d="${out:-$dir/$stem.md}"
-  [[ "$d" != "$f" ]] || { echo "error: $f would overwrite itself" >&2; exit 1; }
+  [[ "$d" -ef "$f" ]] && { echo "error: $f would overwrite itself" >&2; exit 1; }
   # mineru-kit names its output after the input stem, so equal stems would clash in the temp dir
   # (this also catches two inputs that would write the same default .md).
   [[ -z "${seen[$stem]:-}" ]] || { echo "error: $f and ${seen[$stem]} share the name $stem" >&2; exit 1; }
@@ -47,7 +50,7 @@ trap 'rm -rf "$tmp"' EXIT
 
 # A failing file must not cost the others: keep going, copy what exists, report the rest.
 rc=0
-"$REPO/.venv/bin/mineru-kit" parse "$@" --tier standard --ocr-mode ocr -o "$tmp" >&2 || rc=$?
+"$KIT" parse "$@" --tier standard --ocr-mode ocr -o "$tmp" >&2 || rc=$?
 
 # mineru-kit writes <tmp>/<stem>.md; figures stay embedded as base64.
 i=0
