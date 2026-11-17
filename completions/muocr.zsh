@@ -1,5 +1,6 @@
 #compdef muocr
-# zsh completion for muocr: `muocr completions zsh > ~/.local/share/zsh/site-functions/_muocr` (a folder on $fpath)
+# zsh completion for muocr: `muocr completions zsh > ~/.local/share/zsh/site-functions/_muocr` (a folder on $fpath),
+# or `source <(muocr completions zsh)` after compinit
 _muocr_ids() { local -a ids; ids=(${(f)"$(muocr list 2>/dev/null | cut -f1)"}); compadd -a ids }
 _muocr() {
   local context state state_descr line; typeset -A opt_args
@@ -21,4 +22,5 @@ _muocr() {
     esac ;;
   esac
 }
-_muocr "$@"
+# Autoloaded from $fpath this file is the body of _muocr: call it. Sourced (eval, .zshrc): register it.
+if [[ $funcstack[1] == _muocr ]]; then _muocr "$@"; elif (( $+functions[compdef] )); then compdef _muocr muocr; fi

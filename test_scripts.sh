@@ -64,6 +64,11 @@ done
 mkdir -p "$T/sp"; touch "$T/sp/my scan.pdf"
 got="$(cd "$T/sp" && source "$T/c.bash" && COMP_WORDS=(muocr -i my) COMP_CWORD=2 && _muocr && printf '%s\n' "${COMPREPLY[@]}")"
 [[ "$got" == "my scan.pdf" ]] || fail "bash completion split a name with a space: $got"
+# sourcing the zsh script (eval in .zshrc) must print nothing and register the completion
+if command -v zsh >/dev/null; then
+  zout="$(zsh -fc 'autoload -U compinit; compinit -u -d "$1/zcd"; source "$2"; print -r -- "reg=$_comps[muocr]"' _ "$T" "$T/c.zsh" 2>&1)"
+  [[ "$zout" == "reg=_muocr" ]] || fail "sourcing the zsh completion: $zout"
+fi
 "$W" completions powershell >/dev/null 2>&1 && fail "unknown shell accepted"
 
 # wrapper: fixed parameters, base64 kept, default output next to the input
