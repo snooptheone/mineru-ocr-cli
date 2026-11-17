@@ -1,5 +1,6 @@
 # Body of the `muocr` wrapper; install.sh prepends the shebang, marker and REPO=<path>.
-# muocr [-f] [-o OUT.md] FILE...   PDF or image in, markdown out (MinerU standard tier, forced OCR).
+# muocr [-f] [-i] [-p PAGES] [-o OUT.md] FILE...   PDF or image in, markdown out (MinerU standard tier, forced OCR).
+# muocr search|read|list|forget ...                 query the local index that -i fills.
 set -euo pipefail
 export HF_HUB_DISABLE_IMPLICIT_TOKEN=1   # a stale HF token breaks the model load
 # Silence third-party noise (transformers rope/use_fast notices, Python FutureWarnings, the
@@ -9,12 +10,23 @@ export TRANSFORMERS_VERBOSITY=error PYTHONWARNINGS=ignore TORCH_CPP_LOG_LEVEL=ER
 KIT="$REPO/.venv/bin/mineru-kit"
 [[ -x "$KIT" ]] || { echo "error: $KIT not found; run $REPO/install.sh again" >&2; exit 1; }
 
-usage() { echo "usage: muocr [-f] [-o OUT.md] FILE..." >&2; exit 2; }
+DB="${MUOCR_DB:-${XDG_DATA_HOME:-$HOME/.local/share}/muocr/index.db}"
+IDX=("$REPO/.venv/bin/python" -W ignore "$REPO/muocr_index.py" --db "$DB")  # not -I: it would drop PYTHONWARNINGS
+# A file literally named like a subcommand is still a file.
+case "${1:-}" in search|read|list|forget) [[ -f "$1" ]] || exec "${IDX[@]}" "$@" ;; esac
 
-force=0; out=""
-while getopts ":fo:" opt; do
+usage() {
+  echo "usage: muocr [-f] [-i] [-p PAGES] [-o OUT.md] FILE..." >&2
+  echo "       muocr search QUERY [-n N] [--doc ID] | read doc:ID/page:N[/block:M] [--image -o FILE] | list | forget ID" >&2
+  exit 2
+}
+
+force=0; out=""; index=0; pages=""
+while getopts ":fio:p:" opt; do
   case "$opt" in
     f) force=1 ;;
+    i) index=1 ;;
+    p) pages="$OPTARG" ;;
     o) out="$OPTARG" ;;
     *) usage ;;
   esac
@@ -53,12 +65,19 @@ tmp="$(mktemp -d -p "$(dirname "${dests[0]}")" .muocr.XXXXXX)"
 trap 'rm -rf "$tmp"' EXIT
 
 # A failing file must not cost the others: keep going, copy what exists, report the rest.
+# With -i the parse yields middle_json once; the helper renders the .md (same bytes as mineru-kit's
+# markdown) and fills the index, so the model still runs once.
 rc=0
-"$KIT" parse --tier standard --ocr-mode ocr -o "$tmp" -- "$@" >&2 || rc=$?
+fmt=markdown; [[ $index -eq 1 ]] && fmt=middle_json
+extra=(); [[ -n "$pages" ]] && extra=(--pages "$pages")
+"$KIT" parse --tier standard --ocr-mode ocr --format "$fmt" "${extra[@]}" -o "$tmp" -- "$@" >&2 || rc=$?
 
 # mineru-kit writes <tmp>/<stem>.md; figures stay embedded as base64.
 i=0
 for f in "$@"; do
+  if [[ $index -eq 1 && -f "$tmp/${stems[$i]}.json" ]]; then
+    "${IDX[@]}" ingest --src "$f" --json "$tmp/${stems[$i]}.json" --md-out "$tmp/${stems[$i]}.md" >&2 || rc=1
+  fi
   if [[ -f "$tmp/${stems[$i]}.md" ]]; then
     mkdir -p "$(dirname "${dests[$i]}")"
     mv "$tmp/${stems[$i]}.md" "${dests[$i]}"

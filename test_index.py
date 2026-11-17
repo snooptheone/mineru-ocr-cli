@@ -1,0 +1,68 @@
+"""Ingest test for muocr_index.py. Needs the muocr venv (mineru, docvortex, Pillow); run:
+    .venv/bin/python -I test_index.py <repo dir>
+"""
+import contextlib
+import io
+import json
+import os
+import sys
+import tempfile
+
+repo = sys.argv[1]
+sys.path.insert(0, repo)
+import muocr_index as m  # noqa: E402
+from PIL import Image  # noqa: E402
+
+T = tempfile.mkdtemp()
+pdf, db, md_out = f"{T}/doc.pdf", f"{T}/i.db", f"{T}/doc.md"
+
+
+def make_pdf(seed):
+    Image.effect_noise((1240, 1754), 40 + seed).convert("RGB").save(pdf, resolution=150)
+
+
+def run(*argv):
+    with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()) as out:
+        m.main(["--db", db, *argv])
+    return out.getvalue()
+
+
+def text_block(text, index):
+    return {"type": "text", "index": index, "bbox": [0.1, 0.6, 0.9, 0.65],
+            "content": [{"type": "text", "content": text}]}
+
+
+# fixture: a real middle_json with one figure block, plus two text blocks. MinerU's indexes (5, 7, 9) do
+# not start at 1 and have gaps: block numbers must follow the position in the page (1, 2, 3)
+mj = json.load(open(f"{repo}/fixtures/synth.middle.json"))
+fig = mj["pages"][0]["blocks"][0]
+fig["index"] = 5
+fig["content"][0]["index"] = 5  # the image body must carry its parent's index
+fig["content"][1]["index"] = 6
+mj["pages"][0]["blocks"] += [text_block("alfa", 7), text_block("beta", 9)]
+json.dump(mj, open(f"{T}/mj.json", "w"))
+
+make_pdf(0)
+run("ingest", "--src", pdf, "--json", f"{T}/mj.json", "--md-out", md_out)
+md = open(md_out, encoding="utf-8").read()
+assert md.startswith("![](data:image/jpeg;base64,") and "alfa" in md and "beta" in md, md[:80]
+
+lst = run("list")
+assert "pages=1" in lst and "blocks=3" in lst and "images=1" in lst, lst  # three distinct blocks
+sid = lst.split("\t")[0]
+
+assert run("search", "alfa").startswith(f"doc:{sid}/page:1/block:2\t"), "alfa is the 2nd block"
+assert run("search", "beta").startswith(f"doc:{sid}/page:1/block:3\t"), "beta is the 3rd block"
+assert f"](doc:{sid}/page:1/block:1)" in run("read", f"doc:{sid}/page:1"), "figure placeholder"
+
+run("read", f"doc:{sid}/page:1/block:1", "--image", "-o", f"{T}/fig.jpg")
+assert open(f"{T}/fig.jpg", "rb").read(2) == b"\xff\xd8", "stored figure is a JPEG"
+
+# the same path with new content replaces the old version instead of sitting next to it
+make_pdf(5)
+run("ingest", "--src", pdf, "--json", f"{T}/mj.json", "--md-out", md_out)
+lst2 = run("list")
+assert lst2.count("\n") == 1 and not lst2.startswith(sid), lst2  # exactly one document, the new one
+assert len(run("search", "alfa").splitlines()) == 1, "stale version still searchable"
+
+print("ok")

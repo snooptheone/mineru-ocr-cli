@@ -9,7 +9,7 @@ trap 'rm -rf "$T"' EXIT
 
 R="$T/a\$b c"
 mkdir -p "$T/bin" "$T/home" "$R" "$T/in"
-cp "$SRC"/{install.sh,uninstall.sh,lib.sh,muocr.sh} "$R/"
+cp "$SRC"/{install.sh,uninstall.sh,lib.sh,muocr.sh,muocr_index.py} "$R/"
 
 # fake mineru-kit: logs its args; `parse` writes <stem>.md (with a base64 image) into -o dir
 # for each input, except files named bad*, which make it exit 1; `models` tracks a marker file.
@@ -29,11 +29,11 @@ for a in "$@"; do
 done
 exit "$rc"
 EOS
-# fake uv: `sync --project X` creates X/.venv/bin/mineru-kit
+# fake uv: `sync --project X` creates X/.venv/bin/mineru-kit and a python (the index helper needs only stdlib)
 cat > "$T/bin/uv" <<'EOS'
 #!/bin/bash
 echo "uv $*" >> "$FAKE_LOG"
-if [[ "$1" == sync ]]; then mkdir -p "$3/.venv/bin"; cp "$FAKE_KIT" "$3/.venv/bin/mineru-kit"; fi
+if [[ "$1" == sync ]]; then mkdir -p "$3/.venv/bin"; cp "$FAKE_KIT" "$3/.venv/bin/mineru-kit"; ln -sf "$(command -v python3)" "$3/.venv/bin/python"; fi
 exit 0
 EOS
 chmod +x "$T/bin/uv" "$T/kit"
@@ -96,6 +96,50 @@ touch "$T/in/bad.pdf" "$T/in/good.pdf"
 # -o creates missing folders
 "$W" -f -o "$T/new/dir/g.md" "$T/in/good.pdf" >/dev/null 2>&1 && [[ -f "$T/new/dir/g.md" ]] || fail "-o in a new folder"
 
+# -p goes to mineru-kit as --pages; -i asks for middle_json, otherwise markdown
+: > "$FAKE_LOG"
+"$W" -f -p 2-3 "$T/in/good.pdf" >/dev/null 2>&1
+grep -q -- "--format markdown --pages 2-3" "$FAKE_LOG" || fail "-p / default format"
+: > "$FAKE_LOG"
+"$W" -f -i "$T/in/good.pdf" >/dev/null 2>&1 || true   # no docvortex in the test venv: only the flags are checked
+grep -q -- "--format middle_json" "$FAKE_LOG" || fail "-i format"
+grep -q -- "--pages" "$FAKE_LOG" && fail "--pages passed without -p"
+
+# local index: seeded through the helper, queried through the wrapper
+export MUOCR_DB="$T/idx/index.db"
+python3 -I - "$R" <<'EOP'
+import sys; sys.path.insert(0, sys.argv[1])
+import muocr_index as m, os
+con = m.connect(os.environ["MUOCR_DB"])
+sid = m.store(con, "ab" * 32, "/x/doc.pdf", [
+  {"page": 1, "block": 1, "type": "text", "md": "Dose de amicacina: 15 mg/kg", "images": []},
+  {"page": 2, "block": 5, "type": "image", "md": "![figure](page:2/block:5)\n\nFigura: curva",
+   "images": [("image/png", b"\x89PNGdata")]}])
+assert sid == "abababa", sid
+# re-indexing page 2 when it now has no blocks must empty it, not leave the old rows
+m.store(con, "ab" * 32, "/x/doc.pdf", [], pages=[2])
+assert con.execute("SELECT COUNT(*) FROM blocks WHERE page=2").fetchone()[0] == 0, "stale page kept"
+m.store(con, "ab" * 32, "/x/doc.pdf", [
+  {"page": 2, "block": 5, "type": "image", "md": "![figure](page:2/block:5)\n\nFigura: curva",
+   "images": [("image/png", b"\x89PNGdata")]}])
+assert m.plain_text("PAM < 65 e FC > 100") == "PAM < 65 e FC > 100", "lone < and > are text"
+assert m.plain_text("<table><tr><td>CICr &gt; 50</td><td>7,5mg</td></tr></table>") == "CICr > 50 7,5mg", "table tags go"
+EOP
+[[ "$("$W" search AMICACINA)" == "doc:abababa/page:1/block:1"$'\t'"text"$'\t'*"[amicacina]"* ]] || fail "search (case/accent-insensitive)"
+[[ -z "$("$W" search inexistente)" ]] || fail "search should be empty"
+[[ "$("$W" search 'amicacina" NEAR(' 2>&1)" != *rror* ]] || fail "search must not break on FTS syntax"
+[[ "$("$W" search 'amicacina"' 2>&1)" == *amicacina* ]] || fail "search with a stray quote"
+[[ "$("$W" read doc:abababa/page:2)" == *"](doc:abababa/page:2/block:5)"* ]] || fail "read page"
+[[ "$("$W" read doc:abababa/page:1/block:1)" == "Dose de amicacina: 15 mg/kg" ]] || fail "read block"
+"$W" read doc:abababa/page:2/block:5 --image -o "$T/fig.png" >/dev/null && [[ "$(cat "$T/fig.png")" == $'\x89PNGdata' ]] || fail "read --image"
+"$W" read doc:abababa/page:1/block:1 --image -o "$T/no.png" >/dev/null 2>&1 && fail "image from a block without one"
+"$W" read doc:ffff/page:1 >/dev/null 2>&1 && fail "unknown doc read"
+[[ "$("$W" list)" == "abababa"*"pages=2"*"blocks=2"*"images=1"* ]] || fail "list"
+touch "$T/in/search"; ( cd "$T/in" && "$W" -f search >/dev/null 2>&1 ) && [[ -f "$T/in/search.md" ]] || fail "file named like a subcommand"
+mkdir -p "$T/in/list"; ( cd "$T/in" && "$W" list >/dev/null ) || fail "folder named list hijacked the subcommand"
+"$W" forget abababa && [[ -z "$("$W" list)" && -z "$("$W" search amicacina)" ]] || fail "forget"
+unset MUOCR_DB
+
 # a foreign muocr is neither overwritten nor removed
 rm "$W"; printf 'x\ny\n' > "$W"
 bash "$R/install.sh" >/dev/null 2>&1 && fail "install overwrote foreign file"
@@ -109,5 +153,13 @@ bash "$R/uninstall.sh" >/dev/null
 bash "$R/uninstall.sh" >/dev/null || fail "uninstall not idempotent"
 bash "$R/uninstall.sh" --purge >/dev/null
 [[ ! -e "$R/.venv" ]] || fail "--purge kept .venv"
+
+# ingest (render, figure crop, block numbers) needs the real MinerU venv: skipped without it
+PYT="${MUOCR_TEST_PY:-$SRC/.venv/bin/python}"
+if [[ -x "$PYT" ]]; then
+  PYTHONWARNINGS=ignore "$PYT" -I "$SRC/test_index.py" "$SRC" >/dev/null || fail "test_index.py"
+else
+  echo "skipped test_index.py: no $PYT (set MUOCR_TEST_PY)"
+fi
 
 echo "ok"

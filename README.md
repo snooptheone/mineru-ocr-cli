@@ -7,6 +7,9 @@ Installer for `muocr`: [MinerU](https://github.com/opendatalab/MinerU) 4.x with 
 muocr document.pdf            # writes document.md next to it
 muocr -o notes/x.md document.pdf
 muocr -f docs/*.pdf           # one .md per file; the model loads once per run
+muocr -p 1-10 -i book.pdf     # pages 1-10 only (PDF only); -i also adds them to the local search index
+muocr search "amicacina"      # doc:ab12cd3/page:4/block:7  text  ...dose de [amicacina]...
+muocr read doc:ab12cd3/page:4 # markdown of one page (or .../block:7 for one block)
 ./uninstall.sh                # removes the wrapper (--purge also deletes .venv)
 ```
 
@@ -18,13 +21,24 @@ MinerU embeds figures as base64 in the markdown, and `muocr` leaves them there, 
 
 If one file in a batch fails, the others are still written, the failure is listed, and the exit code is 1.
 
+## Local index
+
+`muocr -i` parses once and also stores the result in SQLite (`$MUOCR_DB`, default `~/.local/share/muocr/index.db`). It is opt-in, so plain `muocr` never touches the database. There is no daemon, no network and no telemetry: `muocr_index.py` uses the standard library plus the `mineru`/`docvortex` packages already in `.venv`.
+
+- One FTS5 row per block, keyed by the locator `doc:<short_id>/page:<N>/block:<M>`. It has the shape of `mineru read` locators, but the numbers are not interchangeable: `M` is the block's position in the page, `short_id` is a prefix of the file's sha256. Search ignores case and accents, and the last word matches as a prefix.
+- `muocr search QUERY [-n N] [--doc ID]`, `muocr read LOCATOR`, `muocr list`, `muocr forget ID`. A file literally named `search` is still treated as a file.
+- Figures are stored as BLOBs, outside the FTS table. Tables and equations get a crop too (handy to check an OCR'd table against the page), so a table block can be fetched with `--image` even though its text is in the `.md`: `muocr read doc:ID/page:N/block:M --image -o fig.jpg` extracts one. In `read` output a figure shows up as `![figure](doc:ID/page:N/block:M)`, so an agent can fetch only the ones it needs instead of loading base64. MinerU's PDF output has no image data in `middle_json`, so `-i` crops each figure from the source file by its bounding box (JPEG). The `.md` written with `-i` embeds those crops, so its figures are re-encoded and differ in size from the plain run; the text is identical.
+- Re-indexing a file replaces only the pages it covers, so `-p 1-10` then `-p 11-20` accumulates. If the file's content changed (new sha256 at the same path), the old version is dropped instead of staying searchable.
+- `read` renders each block on its own, so rules that join blocks (a table that continues on the next page, a split paragraph) do not apply there; the `.md` file has them. The index keeps a copy of every figure: expect it to grow with the documents. `forget` removes a document, images included.
+- Unlike `mineru`'s own library (`mineru search`/`read`), nothing here needs `mineru server` or the managed parse server, which does not start on an 8 GB card. `watch`/`scan` are not implemented.
+
 ## Requirements
 
-`uv`, an NVIDIA GPU with 8 GB or more of free VRAM, and about 8 GB of disk for the environment. `muocr.sh` is the wrapper body; `install.sh` prepends the repo path and installs it, so run `install.sh` from a permanent clone and re-run it if you move the repo. `./test_scripts.sh` checks the scripts against a fake `uv`.
+`uv`, an NVIDIA GPU with 8 GB or more of free VRAM, and about 8 GB of disk for the environment. `muocr.sh` is the wrapper body; `install.sh` prepends the repo path and installs it, so run `install.sh` from a permanent clone and re-run it if you move the repo. `./test_scripts.sh` checks the scripts against a fake `uv`, and runs `test_index.py` (ingest, figure crop, block numbers) when `.venv` exists or `MUOCR_TEST_PY` points to the MinerU venv's python.
 
 ## Notes
 
 - Only one GPU job at a time: vLLM takes most of an 8 GB card, so two `muocr` runs (or `muocr` plus another GPU job) at once run out of memory.
-- MinerU's downloader cannot pin a model revision. `install.sh` downloads the models only when `mineru-kit models verify --tier standard` fails, so re-running it never replaces models you already tested. They live in `~/.mineru/models`; `uninstall.sh` leaves them.
+- MinerU's downloader cannot pin a model revision. `install.sh` downloads the models only when `mineru-kit models verify --tier standard` fails, so re-running it never replaces models you already tested. They live in `~/.mineru/models`; `uninstall.sh` leaves them, and also leaves the search index (`~/.local/share/muocr/`).
 - `mineru parse` with the managed local server did not start on an 8 GB card (the vLLM engine restarted until it gave up), so the wrapper uses `mineru-kit parse`, which runs the model in-process.
 - Loading the model takes minutes on the first run; a 4-page scan then took about 8 s of inference.
