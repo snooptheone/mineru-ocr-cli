@@ -17,6 +17,7 @@ USAGE
   muocr search QUERY [-n N] [--doc ID]        search the local index
   muocr read LOCATOR [--image -o FILE]        print a page or block from the index
   muocr list                                  list indexed documents
+  muocr cite ID [--doi DOI|--detect|--set K=V|--abnt|--csl|--bibtex]   citation of a document
   muocr merge KEEP_ID DROP_ID                 two indexed documents are the same file
   muocr forget ID                             remove a document from the index
   muocr completions bash|zsh|fish             print the shell completion script
@@ -38,19 +39,32 @@ PARSE OPTIONS
   Figures stay embedded in the .md as base64, so the file can be much larger than the text.
   If one file of a batch fails the others are still written and the exit code is 1.
 
-INDEX (filled by -i; the commands below only read it, except forget)
+INDEX (filled by -i; the commands below only read it, except forget and cite --doi/--set)
   status FILE      look the file up by content (sha256), not by name. Prints one line, exit 0:
                      indexed doc:ID pages=N blocks=N images=N parsed=DATE path=PATH
                      not-indexed   (plus "stale doc:ID ..." if that path holds an older version)
                    Exit 2 only on error (e.g. no such file). Check this before scanning.
   search QUERY     full-text search over blocks. Ignores case and accents; the last word
-                   matches as a prefix. Prints: LOCATOR, block type, snippet.
+                   matches as a prefix. Prints: LOCATOR, block type, FILE (plus "(Author, year)" once the
+                   document has a citation), snippet.
     -n N           number of hits (default 10)
     --doc ID       search one document only
   read LOCATOR     print a page or one block as markdown.
                    LOCATOR is doc:ID/page:N or doc:ID/page:N/block:M (block = position in the page).
     --image -o FILE  save the stored crop of a figure, table or equation block to FILE
-  list             one line per document: id, pages, blocks, images, path
+  list             one line per document: id, pages, blocks, images, aliases, cite=, path
+  cite ID          print the stored citation of a document: short form, then a reference line.
+    --detect       list the DOIs printed on pages 1-2 (offline)
+    --doi DOI      fetch the citation from doi.org (only the DOI is sent; set MUOCR_MAILTO for
+                   the polite pool), show it, ask before saving (--yes skips the question)
+    --set K=V      set a field by hand, repeatable: title, author ("Family, Given; ..." or one
+                   institution name), year, type (default report), publisher, container-title,
+                   volume, issue, page, publisher-place, DOI, URL. Needed for guides with no DOI. -f lets --doi
+                   replace a hand-entered citation.
+    --abnt         print the ABNT NBR 6023 reference (**bold** marks the title the norm highlights).
+                   Set publisher-place=CITY for "Brasília: Editora, 2024"; without it: [S. l.].
+    --csl|--bibtex print it as CSL-JSON (pandoc --citeproc, Zotero) or BibTeX; --all does every
+                   document that has one: `muocr cite --all --csl > refs.json`
   merge KEEP DROP  the two ids are the same file (e.g. a re-saved copy): keep one, remove the other.
                    The removed file's content hash is remembered as an alias, so `status` on it
                    reports the kept document. Never automatic: check a "similar" hit first, because
@@ -94,7 +108,7 @@ KIT="$REPO/.venv/bin/mineru-kit"
 DB="${MUOCR_DB:-${XDG_DATA_HOME:-$HOME/.local/share}/muocr/index.db}"
 IDX=("$REPO/.venv/bin/python" -W ignore "$REPO/muocr_index.py" --db "$DB")  # not -I: it would drop PYTHONWARNINGS
 # A file literally named like a subcommand is still a file.
-case "${1:-}" in search|read|list|forget|status|merge) [[ -f "$1" ]] || exec "${IDX[@]}" "$@" ;; esac
+case "${1:-}" in search|read|list|forget|status|merge|cite) [[ -f "$1" ]] || exec "${IDX[@]}" "$@" ;; esac
 
 force=0; out=""; index=0; md_flag=0; pages=""
 while getopts ":fimo:p:h" opt; do

@@ -2,7 +2,7 @@
 _muocr_ids() { muocr list 2>/dev/null | cut -f1; }
 _muocr() {
   local cur="${COMP_WORDS[COMP_CWORD]}" prev="${COMP_WORDS[COMP_CWORD-1]}" sub="${COMP_WORDS[1]}"
-  local subs="status search read list merge forget completions"
+  local subs="status search read list cite merge forget completions"
   COMPREPLY=()
   case "$prev" in
     --doc) COMPREPLY=($(compgen -W "$(_muocr_ids)" -- "$cur")); return ;;
@@ -12,6 +12,7 @@ _muocr() {
   case "$sub" in
     search) COMPREPLY=($(compgen -W "-n --doc" -- "$cur")) ;;
     read) COMPREPLY=($(compgen -W "--image -o" -- "$cur")) ;;
+    cite) if [[ "$cur" == -* ]]; then COMPREPLY=($(compgen -W "--doi --detect --set --yes -f --csl --bibtex --abnt --all" -- "$cur")); else COMPREPLY=($(compgen -W "$(_muocr_ids)" -- "$cur")); fi ;;
     merge|forget) COMPREPLY=($(compgen -W "$(_muocr_ids)" -- "$cur")) ;;
     completions) COMPREPLY=($(compgen -W "bash zsh fish" -- "$cur")) ;;
     list) ;;

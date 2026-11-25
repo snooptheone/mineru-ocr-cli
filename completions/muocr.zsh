@@ -15,15 +15,16 @@ _muocr() {
       if [[ $CURRENT -eq 2 && -z $PREFIX ]]; then
         local -a opts=('-f:overwrite outputs, redo indexed files' '-i:index the whole file' '-m:with -i, also write the .md' '-o:output .md' '-p:pages to parse' '--help:show help')
         _describe -t muocr-options option opts
-        _describe -t commands command '(status search read list merge forget completions)'
+        _describe -t commands command '(status search read list cite merge forget completions)'
       else
-        _alternative 'commands:command:(status search read list merge forget completions)' 'files:file:_files'
+        _alternative 'commands:command:(status search read list cite merge forget completions)' 'files:file:_files'
       fi ;;
     rest) case $line[1] in
       search) _arguments '-n[number of hits]:n:' '--doc[one document only]:id:_muocr_ids' ':query:' ;;
       read) _arguments '--image[save the figure crop]' '-o[file for --image]:file:_files' ':locator:' ;;
       merge) _arguments ':keep id:_muocr_ids' ':drop id:_muocr_ids' ;;
       forget) _arguments ':id:_muocr_ids' ;;
+      cite) _arguments ':id:_muocr_ids' '--doi=[fetch from doi.org]:doi' '--detect[list DOIs on pages 1-2]' '*--set=[set a field]:key=value' '--yes[save without asking]' '-f[replace a hand-entered citation]' '--csl[print CSL-JSON]' '--bibtex[print BibTeX]' '--abnt[print ABNT NBR 6023]' '--all[every document with a citation]' ;;
       completions) _values shell bash zsh fish ;;
       list) ;;
       *) _files ;;

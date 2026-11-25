@@ -8,12 +8,16 @@ import argparse
 import base64
 import hashlib
 import html
+import json
 import os
 import re
 import sqlite3
 import struct
 import sys
 import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
 from datetime import datetime, timezone
 
 SCHEMA = """
@@ -37,7 +41,7 @@ LOCATOR = re.compile(r"^doc:([0-9a-f]+)/page:([1-9]\d*)(?:/block:([1-9]\d*))?$")
 def connect(db):
     try:
         os.makedirs(os.path.dirname(os.path.abspath(db)), exist_ok=True)
-        con = sqlite3.connect(db)
+        con = sqlite3.connect(db, timeout=30)
         con.execute("PRAGMA journal_mode=WAL")  # readers do not block the writer; keep the db on a local disk
     except (OSError, sqlite3.Error) as e:
         sys.exit(f"error: cannot open the index {db}: {e}")
@@ -46,7 +50,7 @@ def connect(db):
     except sqlite3.OperationalError as e:
         sys.exit(f"error: cannot create the index ({e}); this Python's SQLite needs FTS5")
     have = {r[1] for r in con.execute("PRAGMA table_info(docs)")}
-    for col in ("pages INT", "sketch BLOB"):
+    for col in ("pages INT", "sketch BLOB", "bib TEXT", "bib_src TEXT"):  # bib = CSL-JSON, bib_src = where it came from
         if col.split()[0] not in have:  # index made before this column existed
             con.execute(f"ALTER TABLE docs ADD COLUMN {col}")
     return con
@@ -115,7 +119,8 @@ def store(con, sha, path, blocks, pages):
         for (old,) in con.execute("SELECT sha256 FROM docs WHERE path=? AND sha256!=?", (path, sha)).fetchall():
             purge(con, old)
         con.execute("DELETE FROM aliases WHERE sha256=?", (sha,))  # scanned again: no longer just an alias
-        row = con.execute("SELECT short_id FROM docs WHERE sha256=?", (sha,)).fetchone()
+        row = con.execute("SELECT short_id, bib, bib_src FROM docs WHERE sha256=?", (sha,)).fetchone()
+        bib = row[1:] if row else (None, None)  # a redo (-f -i) keeps the citation
         if row:
             sid = row[0]
         else:
@@ -125,8 +130,8 @@ def store(con, sha, path, blocks, pages):
             sid = sha[:n]
         drop(con, sha)
         sk = sketch_of(blocks)
-        con.execute("INSERT INTO docs(sha256, short_id, path, pages, parsed_at, sketch) VALUES(?,?,?,?,?,?)",
-                    (sha, sid, path, pages, now, struct.pack(f">{len(sk)}Q", *sk)))
+        con.execute("INSERT INTO docs(sha256, short_id, path, pages, parsed_at, sketch, bib, bib_src) "
+                    "VALUES(?,?,?,?,?,?,?,?)", (sha, sid, path, pages, now, struct.pack(f">{len(sk)}Q", *sk), *bib))
         for b in blocks:
             con.execute("INSERT INTO blocks VALUES(?,?,?,?,?)", (sha, b["page"], b["block"], b["type"], b["md"]))
             text = plain_text(b["md"])
@@ -142,12 +147,13 @@ def search(con, query, limit=10, doc=None):
     if not terms:
         return []
     match = " ".join(f'"{t}"' for t in terms) + "*"  # last word matches as a prefix
-    sql = ("SELECT d.short_id, f.page, f.block, b.type, snippet(blocks_fts, 0, '[', ']', '...', 14) "
+    sql = ("SELECT d.short_id, f.page, f.block, b.type, snippet(blocks_fts, 0, '[', ']', '...', 14), d.path, d.bib "
            "FROM blocks_fts f JOIN docs d ON d.sha256=f.sha256 "
            "JOIN blocks b ON b.sha256=f.sha256 AND b.page=f.page AND b.block=f.block "
            "WHERE blocks_fts MATCH ?" + (" AND d.short_id=?" if doc else "") + " ORDER BY rank LIMIT ?")
     args = (match, doc, limit) if doc else (match, limit)
-    return [(f"doc:{s}/page:{p}/block:{b}", t, " ".join(sn.split())) for s, p, b, t, sn in con.execute(sql, args)]
+    return [(f"doc:{s}/page:{p}/block:{b}", t, doc_label(path, bib), " ".join(sn.split()))
+            for s, p, b, t, sn, path, bib in con.execute(sql, args)]
 
 
 def read(con, locator, image_out=None):
@@ -181,8 +187,9 @@ def listing(con):
     q = ("SELECT d.short_id, d.pages, "
          "(SELECT COUNT(*) FROM blocks b WHERE b.sha256=d.sha256), "
          "(SELECT COUNT(*) FROM images i WHERE i.sha256=d.sha256), "
-         "(SELECT COUNT(*) FROM aliases a WHERE a.doc=d.sha256), d.path FROM docs d ORDER BY d.parsed_at DESC")
-    return [f"{s}\tpages={p}\tblocks={b}\timages={i}\taliases={al}\t{path}" for s, p, b, i, al, path in con.execute(q)]
+         "(SELECT COUNT(*) FROM aliases a WHERE a.doc=d.sha256), d.path, d.bib FROM docs d ORDER BY d.parsed_at DESC")
+    return [f"{s}\tpages={p}\tblocks={b}\timages={i}\taliases={al}\tcite={short_cite(bib) if bib else ''}\t{path}"
+            for s, p, b, i, al, path, bib in con.execute(q)]
 
 
 def status(con, sha, path):
@@ -216,6 +223,8 @@ def merge(con, keep_id, drop_id):
         shas.append(row[0])
     keep, gone = shas
     with con:
+        con.execute("UPDATE docs SET bib=(SELECT bib FROM docs WHERE sha256=?), bib_src=(SELECT bib_src FROM docs WHERE sha256=?) "
+                    "WHERE sha256=? AND bib IS NULL", (gone, gone, keep))  # the survivor inherits a citation it lacks
         drop(con, gone)
         con.execute("UPDATE aliases SET doc=? WHERE doc=?", (keep, gone))  # earlier aliases follow the survivor
         con.execute("INSERT OR REPLACE INTO aliases VALUES(?,?)", (gone, keep))
@@ -227,6 +236,263 @@ def forget(con, sid):
         sys.exit(f"error: no indexed document {sid}")
     with con:
         purge(con, doc[0])
+
+
+# ---- bibliography: one CSL-JSON object per document (docs.bib) ----
+
+DOI_RE = re.compile(r"\b10\.\d{4,9}/[-._;()/:A-Za-z0-9]+")  # Crossref's pattern, unanchored for scanning text
+CSL_ACCEPT = "application/vnd.citationstyles.csl+json"
+
+
+def doc_label(path, bib):
+    """File name for search output, plus the short citation when the document has one."""
+    name = os.path.basename(path or "") or "?"
+    return f"{name} ({short_cite(bib)})" if bib else name
+
+
+def _year(csl):
+    try:
+        return str(csl["issued"]["date-parts"][0][0] or "") or None
+    except (KeyError, IndexError, TypeError):
+        return None
+
+
+def _author_names(csl):
+    # `Brasil. Ministério da Saúde` is cited in the text as `Brasil`; the full name stays in the reference
+    return [(a.get("literal") or "").partition(". ")[0] or a.get("family") or a.get("name") or "" for a in csl.get("author", [])]
+
+
+def short_cite(bib):
+    """`Brasil, 2024` / `Polack & Thomas, 2020` / `Smith et al., 2020`, from a CSL-JSON string."""
+    csl = json.loads(bib)
+    names = [n for n in _author_names(csl) if n]
+    who = names[0] if len(names) == 1 else f"{names[0]} & {names[1]}" if len(names) == 2 else \
+        f"{names[0]} et al." if names else (csl.get("title") or "?")[:30]
+    return f"{who}, {_year(csl) or 's.d.'}"
+
+
+def fmt_reference(csl):
+    """One plain-text reference line; enough to paste, not a full style engine (use pandoc --citeproc for that)."""
+    names = []
+    for a in csl.get("author", []):
+        names.append(a["literal"] if a.get("literal") else f"{a.get('family', '')}, {a.get('given', '')}".strip(", "))
+    parts = ["; ".join(names), f"({_year(csl) or 's.d.'})", csl.get("title", ""), csl.get("container-title") or csl.get("publisher", "")]
+    vol = csl.get("volume", "")
+    if csl.get("issue"):
+        vol += f"({csl['issue']})"
+    if csl.get("page"):
+        vol += f":{csl['page']}"
+    parts.append(vol)
+    for k, label in (("DOI", "doi:"), ("URL", "")):
+        if csl.get(k):
+            parts.append(label + csl[k])
+    return ". ".join(p.strip().rstrip(".") for p in parts if p and p.strip())
+
+
+def to_bibtex(csl, key):
+    kind = {"article-journal": "article", "book": "book", "report": "techreport", "chapter": "incollection",
+            "thesis": "phdthesis"}.get(csl.get("type"), "misc")
+    authors = " and ".join(f"{{{a['literal']}}}" if a.get("literal") else f"{a.get('family', '')}, {a.get('given', '')}"
+                           for a in csl.get("author", []))
+    fields = {"author": authors, "title": csl.get("title"), "year": _year(csl), "volume": csl.get("volume"),
+              "number": csl.get("issue") or (csl.get("number") if kind == "techreport" else None),
+              "pages": (csl.get("page") or "").replace("-", "--") or None, "doi": csl.get("DOI"), "url": csl.get("URL"),
+              "journal" if kind == "article" else "booktitle" if kind == "incollection" else "howpublished":
+                  csl.get("container-title"),
+              "institution" if kind == "techreport" else "publisher": csl.get("publisher")}
+    esc = lambda k, v: v if k in ("doi", "url") else re.sub(r"[\\&%_#$]", lambda x: r"\textbackslash{}" if x.group() == "\\" else "\\" + x.group(), v)  # TeX specials
+    body = ",\n".join(f"  {k} = {{{esc(k, str(v))}}}" for k, v in fields.items() if v)
+    return f"@{kind}{{{key},\n{body}\n}}"
+
+
+_MESES = ["jan.", "fev.", "mar.", "abr.", "maio", "jun.", "jul.", "ago.", "set.", "out.", "nov.", "dez."]
+
+
+def _abnt_author(a):
+    if a.get("literal"):  # an institution: `Brasil. Ministério da Saúde` -> `BRASIL. Ministério da Saúde`
+        head, dot, rest = a["literal"].partition(". ")
+        return head.upper() + dot + rest
+    return f"{a.get('family', '').upper()}, {a.get('given', '')}".strip(", ")
+
+
+def _accessed(csl):
+    try:
+        y, m, d = csl["accessed"]["date-parts"][0]
+        return d, _MESES[m - 1], y
+    except (KeyError, IndexError, TypeError, ValueError):
+        now = datetime.now()
+        return now.day, _MESES[now.month - 1], now.year  # a citation saved before `accessed` existed
+
+
+def to_abnt(csl):
+    """ABNT NBR 6023 reference, with **bold** on the title the norm highlights. Articles and everything else (guides,
+    reports, books). Missing place or publisher print `[S. l.]` / `[s. n.]` as the norm says; set `publisher-place`."""
+    authors = [_abnt_author(a) for a in csl.get("author", [])]
+    who = "; ".join(authors) if len(authors) <= 3 else authors[0] + " et al"
+    title, year = csl.get("title", ""), _year(csl) or "[s. d.]"
+    tail = ""
+    if csl.get("type") == "article-journal":
+        where = ", ".join(x for x in (f"**{csl['container-title']}**" if csl.get("container-title") else "",
+                                      csl.get("publisher-place", ""),
+                                      f"v. {csl['volume']}" if csl.get("volume") else "",
+                                      f"n. {csl['issue']}" if csl.get("issue") else "",
+                                      f"p. {csl['page'].replace('–', '-')}" if csl.get("page") else "", year) if x)
+        parts = [who, title, where]
+    else:
+        pub = f"{csl.get('publisher-place') or '[S. l.]'}: {csl.get('publisher') or '[s. n.]'}, {year}"
+        parts = [who, f"**{title}**" + (f". {csl['number']}" if csl.get("number") else ""), pub]
+    if csl.get("DOI"):
+        tail = f" DOI: {csl['DOI']}."
+    elif csl.get("URL"):
+        tail = f" Disponível em: {csl['URL']}. Acesso em: {' '.join(map(str, _accessed(csl)))}."
+    parts = [p.strip().rstrip(".") for p in parts if p and p.strip()]
+    stop = lambda p: "" if p.rstrip("*")[-1:] in ("?", "!") else "."  # "Qual a dose?" takes no period
+    return " ".join(p + stop(p) for p in parts) + tail
+
+
+def render(csl, sid, fmt):
+    if fmt == "abnt":
+        return to_abnt(csl)
+    if fmt == "bibtex":
+        return to_bibtex(csl, cite_key(csl, sid))
+    return {**csl, "id": cite_key(csl, sid)}  # csl: the document's key always wins
+
+
+def cite_key(csl, sid):
+    names = [n for n in _author_names(csl) if n]
+    base = re.sub(r"[^a-z0-9]", "", unicodedata.normalize("NFKD", names[0] if names else "doc").encode("ascii", "ignore").decode().lower())
+    return f"{base or 'doc'}{_year(csl) or ''}_{sid}"  # the doc id keeps keys unique
+
+
+def detect_dois(con, sid, pages=2):
+    """DOIs printed on the first pages of an indexed document, in order, without duplicates. Offline."""
+    row = con.execute("SELECT sha256 FROM docs WHERE short_id=?", (sid,)).fetchone()
+    if not row:
+        sys.exit(f"error: no indexed document {sid}")
+    found = []
+    for (md,) in con.execute("SELECT md FROM blocks WHERE sha256=? AND page<=? ORDER BY page, block", (row[0], pages)):
+        text = html.unescape(md or "").translate({0x2010: "-", 0x2011: "-", 0x2012: "-", 0x2013: "-", 0x2014: "-"})
+        for m in DOI_RE.findall(text):
+            doi = m.rstrip(".,;:-_")
+            while doi.endswith(")") and doi.count(")") > doi.count("("):
+                doi = doi[:-1]
+            if doi.lower() not in (d.lower() for d in found):
+                found.append(doi)
+    return found
+
+
+CSL_KEEP = ("type", "title", "author", "issued", "container-title", "volume", "issue", "page", "DOI", "URL",
+            "publisher", "ISSN", "ISBN", "number", "publisher-place")
+CSL_TYPES = {"journal-article": "article-journal", "book-chapter": "chapter", "posted-content": "article",
+             "proceedings-article": "paper-conference", "dissertation": "thesis", "monograph": "book",
+             "reference-book": "book", "report-component": "report", "standard": "standard"}
+
+
+def clean_csl(raw):
+    """doi.org answers with Crossref's whole record (affiliations, reference list, Crossref-only types).
+    Keep the citation fields and map the type to CSL's vocabulary."""
+    csl = {k: raw[k] for k in CSL_KEEP if raw.get(k)}
+    csl["type"] = CSL_TYPES.get(csl.get("type"), csl.get("type", "article"))
+    # an institution comes as {"name": ...} (Crossref) and is stored as {"literal": ...}
+    csl["author"] = [{"literal": a["name"]} if a.get("name") and not a.get("family") else
+                     {k: a[k] for k in ("family", "given", "literal") if a.get(k)} for a in csl.get("author", [])]
+    if not _year(csl):  # [[null]], [[]] or no year at all
+        csl.pop("issued", None)
+    return csl
+
+
+def fetch_csl(doi):
+    """CSL-JSON for a DOI from doi.org (Crossref, DataCite, mEDRA). Only the DOI leaves the machine."""
+    mail = os.environ.get("MUOCR_MAILTO")
+    ua = "muocr/1" + (f" (mailto:{mail})" if mail else "")
+    req = urllib.request.Request("https://doi.org/" + urllib.parse.quote(doi, safe="/()"),
+                                 headers={"Accept": CSL_ACCEPT, "User-Agent": ua})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return clean_csl(json.loads(r.read().decode("utf-8")))
+    except urllib.error.HTTPError as e:
+        sys.exit(f"error: doi.org answered {e.code} for {doi} ({'DOI not found; check the OCR digits' if e.code == 404 else 'no metadata'})")
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        sys.exit(f"error: cannot fetch {doi}: {e}")
+
+
+def csl_from_fields(pairs, base=None):
+    """Build/update CSL-JSON from `key=value` strings. `author` is `Family, Given; Family2, Given2`, or one name with no comma
+    (an institution: stored as a literal). `year` becomes `issued`."""
+    csl = dict(base or {})
+    for kv in pairs:
+        k, sep, v = kv.partition("=")
+        if not sep or not k.strip() or not v.strip():
+            sys.exit(f"error: --set wants key=value, got {kv!r}")
+        k, v = k.strip(), v.strip()
+        if k == "year":
+            if not v.isdigit():
+                sys.exit(f"error: year must be a number, got {v!r}")
+            csl["issued"] = {"date-parts": [[int(v)]]}
+        elif k == "author":
+            csl["author"] = [{"family": n.split(",")[0].strip(), "given": n.partition(",")[2].strip()} if "," in n
+                             else {"literal": n.strip()} for n in v.split(";") if n.strip()]
+        else:
+            if k == "URL" and csl.get("URL") != v:
+                csl.pop("accessed", None)  # the access date belongs to the old URL
+            csl[k] = v
+    if csl.get("container-title") and csl.get("type") == "report" and not any(kv.startswith("type=") for kv in pairs):
+        csl["type"] = "article-journal"  # a journal name without a type is an article, not a report
+    return csl
+
+
+def set_bib(con, sid, csl, src):
+    if csl.get("URL") and "accessed" not in csl:  # ABNT wants the day the source was read, not the day of the export
+        t = datetime.now()
+        csl = {**csl, "accessed": {"date-parts": [[t.year, t.month, t.day]]}}
+    with con:
+        n = con.execute("UPDATE docs SET bib=?, bib_src=? WHERE short_id=?",
+                        (json.dumps(csl, ensure_ascii=False), src, sid)).rowcount
+    if not n:
+        sys.exit(f"error: no indexed document {sid}")
+
+
+def cite(con, a):
+    row = con.execute("SELECT bib, bib_src FROM docs WHERE short_id=?", (a.id,)).fetchone()
+    if not row:
+        sys.exit(f"error: no indexed document {a.id}")
+    bib, src = row
+    if a.detect:
+        dois = detect_dois(con, a.id)
+        return "\n".join(dois) if dois else "no DOI on pages 1-2 (use --set for a document without one)"
+    if a.doi or a.set:
+        if bib and src == "manual" and a.doi and not a.force:
+            sys.exit("error: this citation was entered by hand; -f to replace it with the DOI lookup")
+        if a.doi:
+            csl = fetch_csl(re.sub(r"^(?:https?://(?:dx\.)?doi\.org/|doi:)", "", a.doi.strip(), flags=re.I))
+            print(f"found: {fmt_reference(csl)}", file=sys.stderr)
+            if not a.yes:
+                if not sys.stdin.isatty():
+                    sys.exit("error: not a terminal; check the line above and rerun with --yes")
+                if input("save for doc:%s? [y/N] " % a.id).strip().lower() not in ("y", "s", "yes", "sim"):
+                    sys.exit("not saved")
+            csl = csl_from_fields(a.set or [], csl)  # --set can fix a field the lookup got wrong
+            set_bib(con, a.id, csl, "doi")
+        else:
+            set_bib(con, a.id, csl_from_fields(a.set, json.loads(bib) if bib else {"type": "report"}), "manual")
+        bib = con.execute("SELECT bib FROM docs WHERE short_id=?", (a.id,)).fetchone()[0]
+    if not bib:
+        return f"no citation stored for doc:{a.id}; try `muocr cite {a.id} --detect`, then `--doi DOI`, or `--set title=... --set year=...`"
+    csl = json.loads(bib)
+    fmt = "abnt" if a.abnt else "bibtex" if a.bibtex else "csl" if a.csl else None
+    if fmt:
+        out = render(csl, a.id, fmt)
+        return out if fmt != "csl" else json.dumps(out, ensure_ascii=False, indent=2)
+    return f"{short_cite(bib)}\n{fmt_reference(csl)}"
+
+
+def cite_all(con, fmt):
+    rows = [(sid, json.loads(bib)) for sid, bib in con.execute("SELECT short_id, bib FROM docs WHERE bib IS NOT NULL ORDER BY short_id")]
+    out = [render(csl, sid, fmt) for sid, csl in rows]
+    if fmt == "csl":
+        return json.dumps(out, ensure_ascii=False, indent=2)
+    plain = lambda s: unicodedata.normalize("NFKD", s.replace("*", "")).encode("ascii", "ignore").decode().casefold()  # Â sorts with A
+    return "\n\n".join(sorted(out, key=plain) if fmt == "abnt" else out)  # ABNT lists are alphabetical
 
 
 def source_cropper(src):
@@ -310,6 +576,18 @@ def main(argv=None):
     st.add_argument("--sha", help="(internal) the file's sha256, when the caller already has it")
     sub.add_parser("list", help="list indexed documents")
     sub.add_parser("check", help="(internal) exit 0 if the index can be opened and written")
+    c = sub.add_parser("cite", help="show, fill or export the citation of a document")
+    c.add_argument("id", nargs="?", help="short id from `muocr list` (not needed with --all)")
+    c.add_argument("--doi", help="fetch the citation for this DOI from doi.org (only the DOI is sent)")
+    c.add_argument("--detect", action="store_true", help="list DOIs printed on pages 1-2 (offline)")
+    c.add_argument("--set", action="append", metavar="KEY=VALUE",
+                   help="set a field by hand (title, author, year, type, publisher, container-title, volume, issue, page, DOI, URL)")
+    c.add_argument("--yes", action="store_true", help="save the --doi result without asking")
+    c.add_argument("-f", dest="force", action="store_true", help="let --doi replace a hand-entered citation")
+    c.add_argument("--csl", action="store_true", help="print CSL-JSON (for pandoc --citeproc or Zotero)")
+    c.add_argument("--bibtex", action="store_true", help="print BibTeX")
+    c.add_argument("--abnt", action="store_true", help="print the ABNT NBR 6023 reference (**bold** marks the highlighted title)")
+    c.add_argument("--all", action="store_true", help="export every document that has a citation (with --csl or --bibtex)")
     mg = sub.add_parser("merge", help="two indexed documents are the same file: keep one, drop the other")
     mg.add_argument("keep", help="short id of the document to keep")
     mg.add_argument("drop", help="short id of the document to remove (its content hash becomes an alias)")
@@ -321,11 +599,13 @@ def main(argv=None):
     i.add_argument("--sha", help="(internal) sha256 of --src, when the caller already has it")
     i.add_argument("--md-out", help="also write the full markdown here")
     a = ap.parse_args(argv)
+    if a.cmd == "cite" and sum([a.abnt, a.bibtex, a.csl]) > 1:
+        ap.error("choose one of --abnt, --bibtex, --csl")
 
     con = connect(a.db)
     if a.cmd == "search":
-        for loc, typ, snip in search(con, a.query, a.n, a.doc):
-            print(f"{loc}\t{typ}\t{snip}")
+        for loc, typ, name, snip in search(con, a.query, a.n, a.doc):
+            print(f"{loc}\t{typ}\t{name}\t{snip}")
     elif a.cmd == "read":
         if a.image and not a.out:
             sys.exit("error: --image needs -o FILE")
@@ -343,6 +623,13 @@ def main(argv=None):
             sys.exit(f"error: the index {a.db} is not writable: {e}")
     elif a.cmd == "list":
         print("\n".join(listing(con)))
+    elif a.cmd == "cite":
+        if a.all:
+            print(cite_all(con, "abnt" if a.abnt else "bibtex" if a.bibtex else "csl"))
+        elif a.id:
+            print(cite(con, a))
+        else:
+            sys.exit("error: give a document id, or --all")
     elif a.cmd == "merge":
         merge(con, a.keep, a.drop)
         print(f"merged doc:{a.drop} into doc:{a.keep}")

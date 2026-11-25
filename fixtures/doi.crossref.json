@@ -1,0 +1,145 @@
+{
+ "indexed": {
+  "date-parts": [
+   [
+    2026,
+    11,
+    24
+   ]
+  ],
+  "date-time": "2026-11-24T22:24:05Z",
+  "timestamp": 1795559045323,
+  "version": "4.11.0"
+ },
+ "reference-count": 13,
+ "publisher": "Massachusetts Medical Society",
+ "issue": "27",
+ "published-print": {
+  "date-parts": [
+   [
+    2020,
+    12,
+    31
+   ]
+  ]
+ },
+ "DOI": "10.1056/nejmoa2034577",
+ "type": "journal-article",
+ "created": {
+  "date-parts": [
+   [
+    2020,
+    12,
+    10
+   ]
+  ],
+  "date-time": "2020-12-10T09:07:05Z",
+  "timestamp": 1607591225000
+ },
+ "page": "2603-2615",
+ "source": "Crossref",
+ "is-referenced-by-count": 14430,
+ "title": "Safety and Efficacy of the BNT162b2 mRNA Covid-19 Vaccine",
+ "prefix": "10.1056",
+ "volume": "383",
+ "author": [
+  {
+   "given": "Fernando P.",
+   "family": "Polack",
+   "sequence": "first",
+   "affiliation": [
+    {
+     "name": "From Fundacion INFANT (F.P.P.) and iTrials-Hospital Militar Central (G.P.M.), Buenos Aires; State University of New York, Upstate Medical University, Syracuse (S.J.T.), and Vaccine Research and Development, Pfizer, Pearl River (J.A., A.G., K.A.S., K.K., W.V.K., D.C., P.R.D., K.U.J., W.C.G.) — both in New York; Vaccine Research and Development, Pfizer, Hurley, United Kingdom (N.K., S.L., R.B.); Vaccine Research and Development (J.L.P., P.L.) and Worldwide Safety, Safety Surveillance and Risk Management (S.M.), Pfizer, Collegeville, PA; Associação Obras Sociais Irmã Dulce and Oswaldo Cruz Foundation, Bahia (E.D.M.), and Centro Paulista de Investigação Clinica, São Paulo (C.Z.) — both in Brazil; Global Product Development, Pfizer, Peapack, NJ (S.R.); Cincinnati Children’s Hospital, Cincinnati (R.W.F.); Johns Hopkins Bloomberg School of Public Health, Baltimore (L.L.H.); BioNTech, Mainz (ÖT., U.Ş.), and Medizentrum Essen Borbeck, Essen (A.S.) — both in Germany; Tiervlei Trial Centre, Karl Bremer Hospital, Cape..."
+    }
+   ],
+   "role": [
+    {
+     "vocabulary": "crossref",
+     "role": "author"
+    }
+   ]
+  },
+  {
+   "given": "Stephen J.",
+   "family": "Thomas",
+   "sequence": "additional",
+   "affiliation": [
+    {
+     "name": "From Fundacion INFANT (F.P.P.) and iTrials-Hospital Militar Central (G.P.M.), Buenos Aires; State University of New York, Upstate Medical University, Syracuse (S.J.T.), and Vaccine Research and Development, Pfizer, Pearl River (J.A., A.G., K.A.S., K.K., W.V.K., D.C., P.R.D., K.U.J., W.C.G.) — both in New York; Vaccine Research and Development, Pfizer, Hurley, United Kingdom (N.K., S.L., R.B.); Vaccine Research and Development (J.L.P., P.L.) and Worldwide Safety, Safety Surveillance and Risk Management (S.M.), Pfizer, Collegeville, PA; Associação Obras Sociais Irmã Dulce and Oswaldo Cruz Foundation, Bahia (E.D.M.), and Centro Paulista de Investigação Clinica, São Paulo (C.Z.) — both in Brazil; Global Product Development, Pfizer, Peapack, NJ (S.R.); Cincinnati Children’s Hospital, Cincinnati (R.W.F.); Johns Hopkins Bloomberg School of Public Health, Baltimore (L.L.H.); BioNTech, Mainz (ÖT., U.Ş.), and Medizentrum Essen Borbeck, Essen (A.S.) — both in Germany; Tiervlei Trial Centre, Karl Bremer Hospital, Cape..."
+    }
+   ],
+   "role": [
+    {
+     "vocabulary": "crossref",
+     "role": "author"
+    }
+   ]
+  }
+ ],
+ "member": "150",
+ "reference": [
+  {
+   "key": "e_1_3_5_2_2",
+   "unstructured": "Johns Hopkins University Coronavirus Resource Center. COVID-19 dashboard by the Center for Systems Science and Engineering (CSSE) at Johns Hopkins University. 2020 (https://coronavirus.jhu.edu/map.html)."
+  }
+ ],
+ "container-title": "New England Journal of Medicine",
+ "original-title": [],
+ "language": "en",
+ "deposited": {
+  "date-parts": [
+   [
+    2025,
+    6,
+    11
+   ]
+  ],
+  "date-time": "2025-06-11T10:15:02Z",
+  "timestamp": 1749636902000
+ },
+ "score": 1,
+ "resource": {
+  "primary": {
+   "URL": "http://www.nejm.org/doi/10.1056/NEJMoa2034577"
+  }
+ },
+ "subtitle": [],
+ "short-title": [],
+ "issued": {
+  "date-parts": [
+   [
+    2020,
+    12,
+    31
+   ]
+  ]
+ },
+ "references-count": 13,
+ "journal-issue": {
+  "issue": "27",
+  "published-print": {
+   "date-parts": [
+    [
+     2020,
+     12,
+     31
+    ]
+   ]
+  }
+ },
+ "URL": "http://dx.doi.org/10.1056/NEJMoa2034577",
+ "ISSN": [
+  "0028-4793",
+  "1533-4406"
+ ],
+ "container-title-short": "N Engl J Med",
+ "published": {
+  "date-parts": [
+   [
+    2020,
+    12,
+    31
+   ]
+  ]
+ }
+}
