@@ -58,8 +58,10 @@ INDEX (filled by -i; the commands below only read it, except forget and cite --d
     --doi DOI      fetch the citation from doi.org (only the DOI is sent; set MUOCR_MAILTO for
                    the polite pool), show it, ask before saving (--yes skips the question)
     --set K=V      set a field by hand, repeatable: title, author ("Family, Given; ..." or one
-                   institution name), year, type (default report), publisher, container-title,
-                   volume, issue, page, publisher-place, DOI, URL. Needed for guides with no DOI. -f lets --doi
+                   institution name), year, issued (YYYY-MM-DD, day and month optional), accessed (YYYY-MM-DD, the day
+                   you read the URL; else the day the URL was saved), type (default report), publisher, container-title,
+                   volume, issue, page, article-number, publisher-place, edition, editor (like author), genre (thesis: "Dissertação (Mestrado em X)"),
+                   event-title, event-place, number (report), DOI, URL. Needed for guides with no DOI. -f lets --doi
                    replace a hand-entered citation.
     --abnt         print the ABNT NBR 6023 reference (**bold** marks the title the norm highlights).
                    Set publisher-place=CITY for "Brasília: Editora, 2024"; without it a printed work gets [S. l.] and an online one leaves the place out.
