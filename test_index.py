@@ -135,7 +135,7 @@ except SystemExit:
 sys.stdin = type("S", (io.StringIO,), {"isatty": lambda self: True})("s\n")
 run("cite", sid3, "--doi", "https://dx.doi.org/10.1056/NEJMoa2034577", "-f")
 sys.stdin = real_stdin
-assert run("cite", sid3).startswith("Polack & Thomas, 2020"), run("cite", sid3)
+assert run("cite", sid3).startswith("Polack; Thomas, 2020"), run("cite", sid3)
 stored = m.connect(db).execute("SELECT bib FROM docs WHERE short_id=?", (sid3,)).fetchone()[0]
 assert "affiliation" not in stored and "reference" not in stored and len(stored) < 1500, len(stored)  # only citation fields
 assert '"type": "article-journal"' in stored, "Crossref's journal-article becomes CSL's article-journal"
@@ -143,13 +143,13 @@ bt = run("cite", sid3, "--bibtex")
 assert bt.startswith("@article{polack2020_") and "journal = {New England Journal of Medicine}" in bt, bt
 ab = run("cite", sid3, "--abnt")
 assert ab.startswith("POLACK, Fernando P.; THOMAS, Stephen J. Safety and Efficacy of the BNT162b2 mRNA Covid-19 Vaccine. "
-                     "**New England Journal of Medicine**, v. 383, n. 27, p. 2603-2615, 2020. DOI: 10.1056/nejmoa2034577."), ab
+                     "**New England Journal of Medicine**, v. 383, n. 27, p. 2603-2615, dez. 2020. DOI: https://doi.org/10.1056/nejmoa2034577."), ab
 
 # ABNT for a guide without DOI: institution in capitals, missing place and URL access date; more than 3 authors collapse
 g = {"type": "report", "title": "Guia de Vigilância em Saúde", "author": [{"literal": "Brasil. Ministério da Saúde"}],
      "issued": {"date-parts": [[2024]]}, "publisher": "Ministério da Saúde", "URL": "https://x.gov.br/guia",
      "accessed": {"date-parts": [[2026, 11, 25]]}}
-assert m.to_abnt(g) == ("BRASIL. Ministério da Saúde. **Guia de Vigilância em Saúde**. [S. l.]: Ministério da Saúde, 2024. "
+assert m.to_abnt(g) == ("BRASIL. Ministério da Saúde. **Guia de Vigilância em Saúde**. Ministério da Saúde, 2024. "
                                                 "Disponível em: https://x.gov.br/guia. Acesso em: 25 nov. 2026."), m.to_abnt(g)
 assert m.to_abnt({"type": "article-journal", "title": "Qual a dose?", "author": [{"family": "Silva", "given": "A"}],
                   "container-title": "Rev X", "issued": {"date-parts": [[2020]]}}) == "SILVA, A. Qual a dose? **Rev X**, 2020."
@@ -177,9 +177,53 @@ assert "issued" not in m.clean_csl({"title": "T", "issued": {"date-parts": [[Non
 assert "issued" not in m.clean_csl({"title": "T", "issued": {"date-parts": [[]]}})
 dc = m.clean_csl({"type": "dataset", "title": "D", "publisher": "Zenodo", "author": [{"literal": "Lab X"}],
                   "issued": {"date-parts": [[2023, 5]]}, "DOI": "10.5281/zenodo.1", "id": "x", "abstract": "long"})
-assert dc["type"] == "dataset" and "abstract" not in dc and m.to_abnt(dc).startswith("LAB X. **D**. [S. l.]: Zenodo, 2023."), m.to_abnt(dc)
+assert dc["type"] == "dataset" and "abstract" not in dc and m.to_abnt(dc).startswith("LAB X. **D**. Zenodo, 2023."), m.to_abnt(dc)
 many = {"type": "book", "title": "T", "author": [{"family": f"F{i}", "given": "G"} for i in range(4)]}
-assert m.to_abnt(many).startswith("F0, G et al. **T**. [S. l.]: [s. n.], [s. d.]."), m.to_abnt(many)
+assert m.to_abnt(many).startswith("F0, G *et al.* **T**. [*S. l.: s. n.*], [s. d.]."), m.to_abnt(many)
+# the rest of NBR 6023 as the skill's references/referencias.md writes it
+y = lambda n: {"date-parts": [[n]]}
+person = lambda f, g: {"family": f, "given": g}
+assert m.to_abnt({"type": "article-journal", "title": "T", "author": [person("Pereira", "A")], "container-title": "Rev",
+                  "volume": "12", "issue": "3", "page": "112\u2013130", "issued": {"date-parts": [[2024, 9]]}, "DOI": "10.1/x"}) == \
+    "PEREIRA, A. T. **Rev**, v. 12, n. 3, p. 112-130, set. 2024. DOI: https://doi.org/10.1/x.", "month and DOI as URL"
+bk = {"type": "book", "title": "Comunicação pública: conceitos e práticas", "author": [person("Almeida", "R")], "edition": "2",
+      "publisher": "Atlas", "publisher-place": "São Paulo", "issued": y(2021)}
+assert m.to_abnt(bk) == "ALMEIDA, R. **Comunicação pública**: conceitos e práticas. 2. ed. São Paulo: Atlas, 2021.", m.to_abnt(bk)
+assert m.to_abnt({**bk, "edition": "1"}).count("ed.") == 0, "a first edition is not written"
+assert m.to_abnt({"type": "book", "title": "T", "issued": y(2000)}) == "T. [*S. l.: s. n.*], 2000.", "print, nothing known"
+assert m.to_abnt({"type": "book", "title": "T", "publisher": "P", "issued": y(2000)}) == "T. [*S. l.*]: P, 2000."
+assert m.to_abnt({"type": "webpage", "title": "Pág", "author": [{"literal": "Obs"}], "issued": y(2025), "URL": "https://u",
+                  "accessed": {"date-parts": [[2026, 10, 9]]}}) == "OBS. **Pág**. 2025. Disponível em: https://u. Acesso em: 9 out. 2026.", "online: no [S. l.]"
+nt = {"type": "report", "title": "A flor roxa do setor", "issued": y(1993)}
+assert m.to_abnt(nt).startswith("A FLOR roxa do setor. "), "entry by title: first word in capitals, no highlight"
+assert m.short_cite(json.dumps(nt)) == "A flor [...], 1993" and m.short_cite(json.dumps({"title": "Cidades", "issued": y(2020)})) == "Cidades, 2020"
+assert m.short_cite(json.dumps({"title": "T", "issued": {}})) == "T, [s. d.]"
+tri = {"title": "T", "issued": y(2021), "author": [person("Silva", "A"), person("Souza", "B"), person("Costa", "C")]}
+assert m.short_cite(json.dumps(tri)) == "Silva; Souza; Costa, 2021"
+assert m.short_cite(json.dumps({**tri, "author": tri["author"][:2]})) == "Silva; Souza, 2021"
+assert m.short_cite(json.dumps({**tri, "author": tri["author"] + [person("Lima", "D")]})) == "Silva et al., 2021"
+ch = {"type": "chapter", "title": "Jornalismo e verificação", "author": [person("Moura", "T")], "editor": [person("Almeida", "R.")],
+      "container-title": "Comunicação pública", "publisher": "Atlas", "publisher-place": "São Paulo", "page": "45-70", "issued": y(2021)}
+assert m.to_abnt(ch) == ("MOURA, T. Jornalismo e verificação. *In*: ALMEIDA, R. (org.). **Comunicação pública**. "
+                         "São Paulo: Atlas, 2021. p. 45-70."), m.to_abnt(ch)
+ev = {"type": "paper-conference", "title": "Ensino", "author": [person("Nunes", "P")], "event-title": "Congresso X", "event-place": "Belém",
+      "publisher": "Intercom", "publisher-place": "São Paulo", "page": "1-15", "issued": y(2024)}
+assert m.to_abnt(ev) == "NUNES, P. Ensino. *In*: CONGRESSO X, 2024, Belém. **Anais** [...]. São Paulo: Intercom, 2024. p. 1-15.", m.to_abnt(ev)
+th = {"type": "thesis", "title": "Ética: algoritmos", "author": [person("Cardoso", "L")], "genre": "Dissertação (Mestrado em Comunicação)",
+      "publisher": "PUC-Rio", "publisher-place": "Rio de Janeiro", "issued": y(2025)}
+assert m.to_abnt(th) == ("CARDOSO, L. **Ética**: algoritmos. 2025. Dissertação (Mestrado em Comunicação) – PUC-Rio, Rio de Janeiro, 2025."), m.to_abnt(th)
+assert m.to_abnt({"type": "book", "title": "T", "editor": [person("Silva", "J.")], "publisher": "P", "publisher-place": "L",
+                  "issued": y(2000)}).startswith("SILVA, J. (org.). **T**."), "editors only: entry by them"
+assert m.to_abnt({**bk, "edition": 2, "page": 7}).count("2. ed.") == 1, "edition and page may arrive as numbers"
+lg = {"type": "legislation", "title": "Lei nº 13.709, de 14 de agosto de 2018. LGPD", "author": [{"literal": "Brasil"}],
+      "container-title": "Diário Oficial da União", "publisher-place": "Brasília, DF", "page": "59", "issued": {"date-parts": [[2018, 8, 15]]}}
+assert m.to_abnt(lg) == ("BRASIL. Lei nº 13.709, de 14 de agosto de 2018. LGPD. **Diário Oficial da União**, Brasília, DF, p. 59, 15 ago. 2018."), m.to_abnt(lg)
+assert m.to_abnt({**lg, "container-title": "", "publisher": "Presidência", "publisher-place": "Brasília"}).startswith(
+    "BRASIL. Lei nº 13.709, de 14 de agosto de 2018. LGPD. Brasília: Presidência, 2018."), "legislation without a journal: no highlight"
+assert m.to_abnt({**ch, "container-title": ""}) == "MOURA, T. **Jornalismo e verificação**. São Paulo: Atlas, 2021.", "no book: book layout"
+assert m.short_cite(json.dumps({"title": "T", "editor": [person("Silva", "J")], "issued": y(2000)})) == "Silva, 2000"
+assert m.clean_csl({"type": "book", "title": "T", "editor": [{"name": "Inst"}], "edition": "2", "genre": "g"})["editor"] == [{"literal": "Inst"}]
+assert m.csl_from_fields(["editor=Silva, J; Souza, K"])["editor"][1] == {"family": "Souza", "given": "K"}
 assert "100\\% \\& co" in m.to_bibtex({"type": "report", "title": "100% & co"}, "k"), "TeX specials are escaped"
 assert r"a\textbackslash{}b" in m.to_bibtex({"type": "report", "title": "a\\b"}, "k"), "backslash is escaped"
 
@@ -189,13 +233,13 @@ Image.effect_noise((1240, 1754), 90).convert("RGB").save(pdf4, resolution=150)
 run("ingest", "--src", pdf4, "--json", f"{T}/mj.json")
 sid4 = [l.split("\t")[0] for l in run("list").splitlines() if l.endswith(pdf4)][0]
 run("merge", sid4, sid3)
-assert run("cite", sid4).startswith("Polack & Thomas, 2020"), "citation lost in merge"
+assert run("cite", sid4).startswith("Polack; Thomas, 2020"), "citation lost in merge"
 sid3 = sid4
 pdf = pdf4
 
 # a redo of the same file keeps its citation; --all exports it
 run("ingest", "--src", pdf, "--json", f"{T}/mj.json")
-assert "Polack & Thomas, 2020" in run("cite", sid3), "citation lost on redo"
+assert "Polack; Thomas, 2020" in run("cite", sid3), "citation lost on redo"
 assert run("cite", "--all", "--abnt").startswith("POLACK, Fernando P.")
 assert '"DOI": "10.1056/nejmoa2034577"' in run("cite", "--all", "--csl")
 
@@ -212,5 +256,5 @@ anon.execute("INSERT INTO docs(sha256, short_id, path, bib, bib_src) VALUES(?,?,
              ("m" * 64, "mmmmmmm", "/x/m.pdf", json.dumps({"type": "book", "title": "Manual"}), "manual"))
 anon.commit()
 lst = run("cite", "--all", "--abnt")
-assert lst.index("ÂNGELO") < lst.index("**Manual**") < lst.index("ZANETTI"), lst  # no author: sorted by the title's letter
+assert lst.index("ÂNGELO") < lst.index("MANUAL") < lst.index("ZANETTI"), lst  # no author: sorted by the title's letter
 print("ok")

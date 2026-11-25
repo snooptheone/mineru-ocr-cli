@@ -259,16 +259,30 @@ def _year(csl):
 
 def _author_names(csl):
     # `Brasil. Ministério da Saúde` is cited in the text as `Brasil`; the full name stays in the reference
-    return [(a.get("literal") or "").partition(". ")[0] or a.get("family") or a.get("name") or "" for a in csl.get("author", [])]
+    people = csl.get("author") or csl.get("editor") or []  # a book with editors only is cited by them
+    return [(a.get("literal") or "").partition(". ")[0] or a.get("family") or a.get("name") or "" for a in people]
+
+
+_ARTICLES = {"a", "o", "as", "os", "um", "uma", "uns", "umas"}
+
+
+def _lead_words(title):
+    """The words an entry by title starts with: the first one, plus the next when the first is an article (`A flor`)."""
+    w = title.split()
+    return w[:2] if len(w) > 1 and w[0].lower() in _ARTICLES else w[:1]
 
 
 def short_cite(bib):
-    """`Brasil, 2024` / `Polack & Thomas, 2020` / `Smith et al., 2020`, from a CSL-JSON string."""
+    """NBR 10520 call, without the parentheses: `Brasil, 2024` / `Polack; Thomas, 2020` / `Smith et al., 2020`
+    (4 or more authors) / `A flor [...], 2021` (no author: first word of the title)."""
     csl = json.loads(bib)
     names = [n for n in _author_names(csl) if n]
-    who = names[0] if len(names) == 1 else f"{names[0]} & {names[1]}" if len(names) == 2 else \
-        f"{names[0]} et al." if names else (csl.get("title") or "?")[:30]
-    return f"{who}, {_year(csl) or 's.d.'}"
+    if names:
+        who = "; ".join(names) if len(names) <= 3 else f"{names[0]} et al."
+    else:
+        title, lead = (csl.get("title") or "?"), _lead_words(csl.get("title") or "?")
+        who = " ".join(lead) + (" [...]" if len(title.split()) > len(lead) else "")
+    return f"{who}, {_year(csl) or '[s. d.]'}"
 
 
 def fmt_reference(csl):
@@ -315,6 +329,12 @@ def _abnt_author(a):
     return f"{a.get('family', '').upper()}, {a.get('given', '')}".strip(", ")
 
 
+def _people(lst):
+    """Up to 3 names in full; more than 3: the first and *et al.* (the norm allows both)."""
+    names = [_abnt_author(a) for a in lst]
+    return "; ".join(names) if len(names) <= 3 else names[0] + " *et al.*"
+
+
 def _accessed(csl):
     try:
         y, m, d = csl["accessed"]["date-parts"][0]
@@ -324,30 +344,93 @@ def _accessed(csl):
         return now.day, _MESES[now.month - 1], now.year  # a citation saved before `accessed` existed
 
 
-def to_abnt(csl):
-    """ABNT NBR 6023 reference, with **bold** on the title the norm highlights. Articles and everything else (guides,
-    reports, books). Missing place or publisher print `[S. l.]` / `[s. n.]` as the norm says; set `publisher-place`."""
-    authors = [_abnt_author(a) for a in csl.get("author", [])]
-    who = "; ".join(authors) if len(authors) <= 3 else authors[0] + " et al"
-    title, year = csl.get("title", ""), _year(csl) or "[s. d.]"
-    tail = ""
-    if csl.get("type") == "article-journal":
-        where = ", ".join(x for x in (f"**{csl['container-title']}**" if csl.get("container-title") else "",
-                                      csl.get("publisher-place", ""),
-                                      f"v. {csl['volume']}" if csl.get("volume") else "",
-                                      f"n. {csl['issue']}" if csl.get("issue") else "",
-                                      f"p. {csl['page'].replace('–', '-')}" if csl.get("page") else "", year) if x)
-        parts = [who, title, where]
+def _abnt_date(csl, day=False):
+    """`2024`, `set. 2024` (month known) or `15 set. 2024` (day wanted and known); `[s. d.]` without a year."""
+    try:
+        parts = csl["issued"]["date-parts"][0]
+    except (KeyError, IndexError, TypeError):
+        return "[s. d.]"
+    if not parts or not parts[0]:
+        return "[s. d.]"
+    out = [str(parts[0])]
+    if len(parts) > 1 and parts[1] and 1 <= parts[1] <= 12:
+        out.insert(0, _MESES[parts[1] - 1])
+        if day and len(parts) > 2 and parts[2]:
+            out.insert(0, str(parts[2]))
+    return " ".join(out)
+
+
+def _title_entry(title):
+    """An entry by title: the first word in capitals (with the next one when the first is an article), no highlight."""
+    w, n = title.split(), len(_lead_words(title))
+    return " ".join([x.upper() for x in w[:n]] + w[n:])
+
+
+def _abnt_title(title):
+    """Only the title is highlighted, not the subtitle after the colon."""
+    main, sep, sub = title.partition(": ")
+    return f"**{main}**{sep}{sub}"
+
+
+def _imprint(csl, year, online):
+    """`Place: Publisher, year`. What is missing is flagged for a printed work (`[S. l.]`, `[s. n.]`) and left out online."""
+    place, pub = csl.get("publisher-place"), csl.get("publisher")
+    if place and pub:
+        head = f"{place}: {pub}"
+    elif place:
+        head = place if online else f"{place}: [*s. n.*]"
+    elif pub:
+        head = pub if online else f"[*S. l.*]: {pub}"
     else:
-        pub = f"{csl.get('publisher-place') or '[S. l.]'}: {csl.get('publisher') or '[s. n.]'}, {year}"
-        parts = [who, f"**{title}**" + (f". {csl['number']}" if csl.get("number") else ""), pub]
+        head = "" if online else "[*S. l.: s. n.*]"
+    return f"{head}, {year}" if head else year
+
+
+def to_abnt(csl):
+    """ABNT NBR 6023 reference. `**bold**` is the highlighted title, `*italic*` the Latin expressions (*In*, *et al.*, [*S. l.*]).
+    Models: journal article, book chapter, conference paper, thesis, legislation; everything else (guides, reports, books,
+    web pages, datasets) takes the book layout. Set `publisher-place`, `edition`, `editor`, `genre` and `event-title`
+    where they apply."""
+    typ, title = csl.get("type"), csl.get("title", "")
+    authors, editors = csl.get("author") or [], csl.get("editor") or []
+    online = bool(csl.get("DOI") or csl.get("URL"))  # [S. l.] is for printed works; online the place may be left out
+    who = _people(authors) if authors else _people(editors) + " (org.)" if editors else ""
+    by_title = not who
+    ed = _people(editors) + " (org.)" if editors else ""
+    year = _year(csl) or "[s. d.]"
+    pages = f"p. {str(csl['page']).replace('–', '-')}" if csl.get("page") else ""
+    edition = str(csl.get("edition", ""))  # a source may send the number as a number
+    shown = _title_entry(title) if by_title else title  # an entry by title has no highlight
+    edition = f"{edition}. ed." if edition.isdigit() and edition != "1" else "" if edition == "1" else edition
+    container = csl.get("container-title", "")
+    if typ == "article-journal" or (typ == "legislation" and container):
+        where = ", ".join(x for x in (f"**{container}**" if container else "", csl.get("publisher-place", ""),
+                                      f"v. {csl['volume']}" if csl.get("volume") else "",
+                                      f"n. {csl['issue']}" if csl.get("issue") else "", pages,
+                                      _abnt_date(csl, day=typ == "legislation")) if x)
+        parts = [who, shown, where]
+    elif typ == "chapter" and container:
+        parts = [who, shown,
+                 "*In*: " + (ed + ". " if ed else "") + _abnt_title(container), edition, _imprint(csl, year, online), pages]
+    elif typ == "paper-conference":
+        ev = csl.get("event-title")
+        event = ", ".join(x for x in (ev.upper() if ev else "", _year(csl) or "", csl.get("event-place", "")) if x) if ev else ""
+        parts = [who, shown,
+                 "*In*: " + (event + ". " if event else "") + (_abnt_title(container) if container else "**Anais** [...]"),
+                 edition, _imprint(csl, year, online), pages]
+    elif typ == "thesis" and csl.get("genre"):
+        bits = ", ".join(x for x in (csl.get("publisher", ""), csl.get("publisher-place") or ("" if online else "[*S. l.*]"), year) if x)
+        parts = [who, shown if by_title else _abnt_title(title), year, f"{csl['genre']} – {bits}"]
+    else:
+        t = shown if by_title or typ == "legislation" else _abnt_title(title)
+        parts = [who, t + (f". {csl['number']}" if csl.get("number") else ""), edition, _imprint(csl, year, online)]
+    tail = ""
     if csl.get("DOI"):
-        tail = f" DOI: {csl['DOI']}."
+        tail = f" DOI: {csl['DOI'] if csl['DOI'].startswith('http') else 'https://doi.org/' + csl['DOI']}."
     elif csl.get("URL"):
         tail = f" Disponível em: {csl['URL']}. Acesso em: {' '.join(map(str, _accessed(csl)))}."
-    parts = [p.strip().rstrip(".") for p in parts if p and p.strip()]
-    stop = lambda p: "" if p.rstrip("*")[-1:] in ("?", "!") else "."  # "Qual a dose?" takes no period
-    return " ".join(p + stop(p) for p in parts) + tail
+    end = lambda p: p if p.rstrip("*")[-1:] in (".", "?", "!") else p + "."  # "Qual a dose?" takes no period
+    return " ".join(end(p.strip()) for p in parts if p and p.strip()) + tail
 
 
 def render(csl, sid, fmt):
@@ -382,7 +465,8 @@ def detect_dois(con, sid, pages=2):
 
 
 CSL_KEEP = ("type", "title", "author", "issued", "container-title", "volume", "issue", "page", "DOI", "URL",
-            "publisher", "ISSN", "ISBN", "number", "publisher-place")
+            "publisher", "ISSN", "ISBN", "number", "publisher-place", "edition", "editor", "genre", "event-title",
+            "event-place")
 CSL_TYPES = {"journal-article": "article-journal", "book-chapter": "chapter", "posted-content": "article",
              "proceedings-article": "paper-conference", "dissertation": "thesis", "monograph": "book",
              "reference-book": "book", "report-component": "report", "standard": "standard"}
@@ -394,8 +478,11 @@ def clean_csl(raw):
     csl = {k: raw[k] for k in CSL_KEEP if raw.get(k)}
     csl["type"] = CSL_TYPES.get(csl.get("type"), csl.get("type", "article"))
     # an institution comes as {"name": ...} (Crossref) and is stored as {"literal": ...}
-    csl["author"] = [{"literal": a["name"]} if a.get("name") and not a.get("family") else
-                     {k: a[k] for k in ("family", "given", "literal") if a.get(k)} for a in csl.get("author", [])]
+    for role in ("author", "editor"):
+        if role in csl:
+            csl[role] = [{"literal": a["name"]} if a.get("name") and not a.get("family") else
+                         {k: a[k] for k in ("family", "given", "literal") if a.get(k)} for a in csl[role]]
+    csl.setdefault("author", [])
     if not _year(csl):  # [[null]], [[]] or no year at all
         csl.pop("issued", None)
     return csl
@@ -429,8 +516,8 @@ def csl_from_fields(pairs, base=None):
             if not v.isdigit():
                 sys.exit(f"error: year must be a number, got {v!r}")
             csl["issued"] = {"date-parts": [[int(v)]]}
-        elif k == "author":
-            csl["author"] = [{"family": n.split(",")[0].strip(), "given": n.partition(",")[2].strip()} if "," in n
+        elif k in ("author", "editor"):
+            csl[k] = [{"family": n.split(",")[0].strip(), "given": n.partition(",")[2].strip()} if "," in n
                              else {"literal": n.strip()} for n in v.split(";") if n.strip()]
         else:
             if k == "URL" and csl.get("URL") != v:

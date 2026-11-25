@@ -62,7 +62,7 @@ INDEX (filled by -i; the commands below only read it, except forget and cite --d
                    volume, issue, page, publisher-place, DOI, URL. Needed for guides with no DOI. -f lets --doi
                    replace a hand-entered citation.
     --abnt         print the ABNT NBR 6023 reference (**bold** marks the title the norm highlights).
-                   Set publisher-place=CITY for "Brasília: Editora, 2024"; without it: [S. l.].
+                   Set publisher-place=CITY for "Brasília: Editora, 2024"; without it a printed work gets [S. l.] and an online one leaves the place out.
     --csl|--bibtex print it as CSL-JSON (pandoc --citeproc, Zotero) or BibTeX; --all does every
                    document that has one: `muocr cite --all --csl > refs.json`
   merge KEEP DROP  the two ids are the same file (e.g. a re-saved copy): keep one, remove the other.
