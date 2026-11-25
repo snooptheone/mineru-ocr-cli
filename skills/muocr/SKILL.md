@@ -38,6 +38,12 @@ muocr read doc:ab12cd3/page:4              # one page as markdown
 muocr read doc:ab12cd3/page:4/block:7      # one block
 muocr read doc:ab12cd3/page:4/block:7 --image -o fig.jpg   # the figure or table crop
 muocr list                     # indexed documents
+muocr cite ab12cd3             # citation: "Brasil, 2024" + a reference line (search/list show it too)
+muocr cite ab12cd3 --detect    # DOIs printed on pages 1-2, offline
+muocr cite ab12cd3 --doi 10.x/y --yes   # fetch from doi.org (only the DOI leaves the machine)
+muocr cite ab12cd3 --set author=Brasil --set year=2024 --set title="..."   # no DOI (guides, technical notes)
+muocr cite ab12cd3 --abnt     # ABNT NBR 6023 reference; --all lists every cited document, alphabetical
+muocr cite --all --csl > refs.json      # export for pandoc --citeproc or Zotero (--bibtex also)
 muocr merge KEEP_ID DROP_ID    # same file indexed twice: keep one, remember the other's hash as an alias
 muocr forget ab12cd3           # remove one from the index, images included
 muocr --help                   # every option
@@ -49,7 +55,7 @@ muocr --help                   # every option
 
 1. `muocr status FILE`. If `not-indexed`, run `muocr -i FILE`. It takes a few seconds per page after the model loads (the first load takes minutes), so a long book takes a while: run it in the background when the harness allows. It prints `indexed doc:ID (N blocks, M images)` on stderr; `muocr list` shows the IDs again. Keep the `ID`: `read` needs it.
 2. Look with `muocr search` or `muocr read doc:ID/page:N`. Do not open a `.md` whole: figures are embedded as base64 and can make it huge. If you must, `grep -v 'base64,'`.
-3. Cite with the locator `doc:ID/page:N/block:M`. The block number is the block's position in the page, and `search` and `read` print the same numbers.
+3. `search` prints the file name after the block type, so you can tell which PDF a hit is from; `cite` stores and exports the bibliography entry. A guide without a DOI needs `--set` (ask the user for author, year, title; never invent them). Cite with the locator `doc:ID/page:N/block:M`. The block number is the block's position in the page, and `search` and `read` print the same numbers.
 
 `read` shows a figure as `![figure](doc:ID/page:N/block:M)`. Fetch it with `--image -o FILE` and look at the file only when the text is not enough. Tables are HTML in the markdown; their crop is also stored, which helps when OCR of a table looks wrong.
 
