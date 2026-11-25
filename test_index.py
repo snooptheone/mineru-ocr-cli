@@ -221,6 +221,36 @@ assert m.to_abnt(lg) == ("BRASIL. Lei nº 13.709, de 14 de agosto de 2018. LGPD.
 assert m.to_abnt({**lg, "container-title": "", "publisher": "Presidência", "publisher-place": "Brasília"}).startswith(
     "BRASIL. Lei nº 13.709, de 14 de agosto de 2018. LGPD. Brasília: Presidência, 2018."), "legislation without a journal: no highlight"
 assert m.to_abnt({**ch, "container-title": ""}) == "MOURA, T. **Jornalismo e verificação**. São Paulo: Atlas, 2021.", "no book: book layout"
+# an article without pages takes Crossref's article-number in their place; pages win when both exist
+art = {"type": "article-journal", "title": "T", "author": [person("A", "b")], "container-title": "Rev", "volume": "54", "issued": y(2021)}
+assert m.to_abnt({**art, "article-number": "e07322020"}) == "A, b. T. **Rev**, v. 54, e07322020, 2021."
+assert m.to_abnt({**art, "article-number": "9", "page": "1-5"}) == "A, b. T. **Rev**, v. 54, p. 1-5, 2021."
+assert "eid = {e07322020}" in m.to_bibtex({**art, "article-number": "e07322020"}, "k")
+real_open = m.urllib.request.urlopen
+def crossref(req, timeout=None):
+    if "api.crossref.org" in req.full_url:
+        return FakeResponse(b'{"message": {"article-number": "18382"}}')
+    return FakeResponse(json.dumps({"type": "journal-article", "title": "T", "DOI": "10.1/x", "volume": "11",
+                                    "author": [{"family": "A", "given": "b"}], "issued": y(2021)}).encode())
+m.urllib.request.urlopen = crossref
+assert m.fetch_csl("10.1/x")["article-number"] == "18382", "doi.org lacks it; Crossref's API has it"
+asked = []
+m.urllib.request.urlopen = lambda req, timeout=None: (asked.append(req.full_url), FakeResponse(json.dumps(
+    {"type": "journal-article", "title": "T", "page": "1-5", "issued": y(2021)}).encode()))[1]
+assert "article-number" not in m.fetch_csl("10.1/x") and len(asked) == 1, "an article with pages needs no second request"
+m.urllib.request.urlopen = lambda req, timeout=None: (_ for _ in ()).throw(OSError("offline"))
+_err = io.StringIO()
+real_stderr, sys.stderr = sys.stderr, _err
+assert m.fetch_article_number("10.1/x", "ua") == "", "no answer is not an error"
+sys.stderr = real_stderr
+assert "offline" in _err.getvalue(), "but the failure is said"
+m.urllib.request.urlopen = real_open
+# a Portuguese particle goes behind the given name, in the reference and in the call
+assert m.to_abnt({"type": "book", "title": "T", "author": [person("de Oliveira", "Gabriel Nunes")], "issued": y(2026)}).startswith("OLIVEIRA, Gabriel Nunes de. ")
+assert m.to_abnt({"type": "book", "title": "T", "author": [person("Dos Santos", "Luiz")], "issued": y(2026)}).startswith("SANTOS, Luiz dos. ")
+assert m.to_abnt({"type": "book", "title": "T", "author": [person("De", "Ana")], "issued": y(2026)}).startswith("DE, Ana. "), "a bare `De` is the surname"
+assert m.short_cite(json.dumps({"title": "T", "issued": y(2026), "author": [person("de Oliveira", "G")] * 4})) == "Oliveira et al., 2026"
+assert m._abnt_author(person("de la Torre", "Maria")) == "DE LA TORRE, Maria", "Spanish `de la` is part of the surname"
 assert m.short_cite(json.dumps({"title": "T", "editor": [person("Silva", "J")], "issued": y(2000)})) == "Silva, 2000"
 assert m.clean_csl({"type": "book", "title": "T", "editor": [{"name": "Inst"}], "edition": "2", "genre": "g"})["editor"] == [{"literal": "Inst"}]
 assert m.csl_from_fields(["editor=Silva, J; Souza, K"])["editor"][1] == {"family": "Souza", "given": "K"}
