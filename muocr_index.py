@@ -257,10 +257,23 @@ def _year(csl):
         return None
 
 
+_PARTICLES = ("de", "da", "do", "dos", "das")
+
+
+def _name(a):
+    """(family, given) of a person with a Portuguese particle moved behind the given name, as the references of the
+    guides do it: Crossref's `de Oliveira, Gabriel` -> `Oliveira, Gabriel de` (`SANTOS, Luiz dos`, not `DOS SANTOS`)."""
+    family, given = a.get("family", ""), a.get("given", "")
+    first, _, rest = family.partition(" ")
+    if rest and first.lower() in _PARTICLES and rest.split()[0].lower() not in ("la", "las", "los", "le"):  # `de la Torre` stays whole
+        return rest, f"{given} {first.lower()}".strip()
+    return family, given
+
+
 def _author_names(csl):
     # `Brasil. Ministério da Saúde` is cited in the text as `Brasil`; the full name stays in the reference
     people = csl.get("author") or csl.get("editor") or []  # a book with editors only is cited by them
-    return [(a.get("literal") or "").partition(". ")[0] or a.get("family") or a.get("name") or "" for a in people]
+    return [(a.get("literal") or "").partition(". ")[0] or _name(a)[0] or a.get("name") or "" for a in people]
 
 
 _ARTICLES = {"a", "o", "as", "os", "um", "uma", "uns", "umas"}
@@ -310,7 +323,7 @@ def to_bibtex(csl, key):
                            for a in csl.get("author", []))
     fields = {"author": authors, "title": csl.get("title"), "year": _year(csl), "volume": csl.get("volume"),
               "number": csl.get("issue") or (csl.get("number") if kind == "techreport" else None),
-              "pages": (csl.get("page") or "").replace("-", "--") or None, "doi": csl.get("DOI"), "url": csl.get("URL"),
+              "pages": (csl.get("page") or "").replace("-", "--") or None, "eid": csl.get("article-number"), "doi": csl.get("DOI"), "url": csl.get("URL"),
               "journal" if kind == "article" else "booktitle" if kind == "incollection" else "howpublished":
                   csl.get("container-title"),
               "institution" if kind == "techreport" else "publisher": csl.get("publisher")}
@@ -326,7 +339,8 @@ def _abnt_author(a):
     if a.get("literal"):  # an institution: `Brasil. Ministério da Saúde` -> `BRASIL. Ministério da Saúde`
         head, dot, rest = a["literal"].partition(". ")
         return head.upper() + dot + rest
-    return f"{a.get('family', '').upper()}, {a.get('given', '')}".strip(", ")
+    family, given = _name(a)
+    return f"{family.upper()}, {given}".strip(", ")
 
 
 def _people(lst):
@@ -398,7 +412,7 @@ def to_abnt(csl):
     by_title = not who
     ed = _people(editors) + " (org.)" if editors else ""
     year = _year(csl) or "[s. d.]"
-    pages = f"p. {str(csl['page']).replace('–', '-')}" if csl.get("page") else ""
+    pages = f"p. {str(csl['page']).replace('–', '-')}" if csl.get("page") else str(csl.get("article-number", ""))  # e-location replaces the pages
     edition = str(csl.get("edition", ""))  # a source may send the number as a number
     shown = _title_entry(title) if by_title else title  # an entry by title has no highlight
     edition = f"{edition}. ed." if edition.isdigit() and edition != "1" else "" if edition == "1" else edition
@@ -496,11 +510,26 @@ def fetch_csl(doi):
                                  headers={"Accept": CSL_ACCEPT, "User-Agent": ua})
     try:
         with urllib.request.urlopen(req, timeout=10) as r:
-            return clean_csl(json.loads(r.read().decode("utf-8")))
+            csl = clean_csl(json.loads(r.read().decode("utf-8")))
     except urllib.error.HTTPError as e:
         sys.exit(f"error: doi.org answered {e.code} for {doi} ({'DOI not found; check the OCR digits' if e.code == 404 else 'no metadata'})")
     except (urllib.error.URLError, OSError, ValueError) as e:
         sys.exit(f"error: cannot fetch {doi}: {e}")
+    if csl.get("type") == "article-journal" and not csl.get("page") and (num := fetch_article_number(doi, ua)):
+        csl["article-number"] = num
+    return csl
+
+
+def fetch_article_number(doi, ua):
+    """Crossref's `article-number` (the e-location: `e07322020`, `18382`) of an article that has no pages. doi.org's CSL
+    leaves it out, so ask Crossref's API. Best effort: no number is a normal answer."""
+    req = urllib.request.Request("https://api.crossref.org/works/" + urllib.parse.quote(doi, safe="/()"), headers={"User-Agent": ua})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return str(json.loads(r.read().decode("utf-8")).get("message", {}).get("article-number") or "")
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        print(f"note: no article-number for {doi}: {e}", file=sys.stderr)  # a failed lookup is not "the article has none"
+        return ""
 
 
 def csl_from_fields(pairs, base=None):
