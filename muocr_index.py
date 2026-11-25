@@ -532,9 +532,21 @@ def fetch_article_number(doi, ua):
         return ""
 
 
+def _date_parts(key, v):
+    """`2026-10-22` (or `2021-09`, `2021` for `issued`) as CSL date-parts; `accessed` needs the whole day."""
+    try:
+        p = [int(x) for x in v.split("-")]
+        if not 1 <= len(p) <= 3 or not 1000 <= p[0] <= 9999 or (key == "accessed" and len(p) != 3):
+            raise ValueError
+        datetime(*p, *[1] * (3 - len(p)))  # checks the month and the day
+    except (ValueError, TypeError):
+        sys.exit(f"error: {key} wants YYYY-MM-DD{'' if key == 'accessed' else ' (month and day optional)'}, got {v!r}")
+    return p
+
+
 def csl_from_fields(pairs, base=None):
     """Build/update CSL-JSON from `key=value` strings. `author` is `Family, Given; Family2, Given2`, or one name with no comma
-    (an institution: stored as a literal). `year` becomes `issued`."""
+    (an institution: stored as a literal). `year` becomes `issued`; `issued` and `accessed` take a date (`2026-10-22`)."""
     csl = dict(base or {})
     for kv in pairs:
         k, sep, v = kv.partition("=")
@@ -545,11 +557,13 @@ def csl_from_fields(pairs, base=None):
             if not v.isdigit():
                 sys.exit(f"error: year must be a number, got {v!r}")
             csl["issued"] = {"date-parts": [[int(v)]]}
+        elif k in ("issued", "accessed"):
+            csl[k] = {"date-parts": [_date_parts(k, v)]}
         elif k in ("author", "editor"):
             csl[k] = [{"family": n.split(",")[0].strip(), "given": n.partition(",")[2].strip()} if "," in n
                              else {"literal": n.strip()} for n in v.split(";") if n.strip()]
         else:
-            if k == "URL" and csl.get("URL") != v:
+            if k == "URL" and csl.get("URL") != v and not any(kv.startswith("accessed=") for kv in pairs):
                 csl.pop("accessed", None)  # the access date belongs to the old URL
             csl[k] = v
     if csl.get("container-title") and csl.get("type") == "report" and not any(kv.startswith("type=") for kv in pairs):

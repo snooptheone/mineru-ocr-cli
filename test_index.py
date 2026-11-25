@@ -251,6 +251,18 @@ assert m.to_abnt({"type": "book", "title": "T", "author": [person("Dos Santos", 
 assert m.to_abnt({"type": "book", "title": "T", "author": [person("De", "Ana")], "issued": y(2026)}).startswith("DE, Ana. "), "a bare `De` is the surname"
 assert m.short_cite(json.dumps({"title": "T", "issued": y(2026), "author": [person("de Oliveira", "G")] * 4})) == "Oliveira et al., 2026"
 assert m._abnt_author(person("de la Torre", "Maria")) == "DE LA TORRE, Maria", "Spanish `de la` is part of the surname"
+# dates by hand: the access day survives its URL in any order; the month of `issued` prints for articles
+acc = {"date-parts": [[2026, 10, 22]]}
+assert m.csl_from_fields(["accessed=2026-10-22", "URL=https://a"])["accessed"] == acc
+assert m.csl_from_fields(["URL=https://a", "accessed=2026-10-22"])["accessed"] == acc
+assert m.csl_from_fields(["issued=2021-09"])["issued"] == {"date-parts": [[2021, 9]]}
+assert m.to_abnt(m.csl_from_fields(["title=T", "URL=https://u", "accessed=2026-10-22", "year=2025"])).endswith("Acesso em: 22 out. 2026.")
+for bad in ("accessed=2026-10", "accessed=2026-13-01", "accessed=2026-02-30", "accessed=26-10-22", "issued=26", "issued=x", "issued=2021-1-1-1"):
+    try:
+        m.csl_from_fields([bad])
+        raise AssertionError(bad)
+    except SystemExit:
+        pass
 assert m.short_cite(json.dumps({"title": "T", "editor": [person("Silva", "J")], "issued": y(2000)})) == "Silva, 2000"
 assert m.clean_csl({"type": "book", "title": "T", "editor": [{"name": "Inst"}], "edition": "2", "genre": "g"})["editor"] == [{"literal": "Inst"}]
 assert m.csl_from_fields(["editor=Silva, J; Souza, K"])["editor"][1] == {"family": "Souza", "given": "K"}
