@@ -9,7 +9,7 @@ trap 'rm -rf "$T"' EXIT
 
 R="$T/a\$b c"
 mkdir -p "$T/bin" "$T/home" "$R" "$T/in"
-cp "$SRC"/{install.sh,uninstall.sh,lib.sh,muocr.sh,muocr_index.py} "$R/"; cp -r "$SRC/completions" "$R/"
+cp "$SRC"/{install.sh,uninstall.sh,lib.sh,muocr.sh,muocr_index.py,muocr_cite.py} "$R/"; cp -r "$SRC/completions" "$R/"
 
 # fake mineru-kit: logs its args; `parse` writes <stem>.md (with a base64 image), or <stem>.json with
 # --format middle_json, into the -o dir for each input, except files named bad*, which make it exit 1;
@@ -221,6 +221,8 @@ assert m.plain_text("<table><tr><td>CICr &gt; 50</td><td>7,5mg</td></tr></table>
 EOP
 [[ "$("$W" search AMICACINA)" == "doc:abababa/page:1/block:1"$'\t'"text"$'\t'*"[amicacina]"* ]] || fail "search (case/accent-insensitive)"
 [[ -z "$("$W" search inexistente)" ]] || fail "search should be empty"
+msg="$("$W" cite abababa --set year=x 2>&1)" && fail "a bad --set exited 0"
+[[ "$msg" == "error: year must be a number"* ]] || fail "a citation error is not a one-line message: $msg"
 [[ "$("$W" search 'amicacina" NEAR(' 2>&1)" != *rror* ]] || fail "search must not break on FTS syntax"
 [[ "$("$W" search 'amicacina"' 2>&1)" == *amicacina* ]] || fail "search with a stray quote"
 [[ "$("$W" read doc:abababa/page:2)" == *"](doc:abababa/page:2/block:5)"* ]] || fail "read page"
@@ -229,6 +231,7 @@ EOP
 "$W" read doc:abababa/page:1/block:1 --image -o "$T/no.png" >/dev/null 2>&1 && fail "image from a block without one"
 "$W" read doc:ffff/page:1 >/dev/null 2>&1 && fail "unknown doc read"
 "$W" list | grep -q $'^abababa\tpages=2\tblocks=2\timages=1\t' || fail "list"
+PYTHONSAFEPATH=1 "$W" list >/dev/null || fail "PYTHONSAFEPATH hides muocr_cite from the helper"
 [[ "$("$W" status "$T/in/known.pdf")" == "indexed doc:"*" pages=3 "* ]] || fail "status of an indexed file"
 [[ "$("$W" status "$T/in/new.pdf")" == "not-indexed" ]] || fail "status of an unknown file"
 [[ "$("$W" status "$T/in/changed.pdf")" == "not-indexed"$'\n'"stale doc:cdcdcdc "* ]] || fail "status of a changed file"
@@ -272,6 +275,9 @@ bash "$R/uninstall.sh" >/dev/null
 bash "$R/uninstall.sh" >/dev/null || fail "uninstall not idempotent"
 bash "$R/uninstall.sh" --purge >/dev/null
 [[ ! -e "$R/.venv" ]] || fail "--purge kept .venv"
+
+# citations need only the standard library
+python3 -I "$SRC/test_cite.py" "$SRC" >/dev/null || fail "test_cite.py"
 
 # ingest (render, figure crop, block numbers) needs the real MinerU venv: skipped without it
 PYT="${MUOCR_TEST_PY:-$SRC/.venv/bin/python}"

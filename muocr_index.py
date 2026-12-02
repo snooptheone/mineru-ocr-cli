@@ -8,17 +8,15 @@ import argparse
 import base64
 import hashlib
 import html
-import json
 import os
 import re
 import sqlite3
 import struct
 import sys
 import unicodedata
-import urllib.error
-import urllib.parse
-import urllib.request
 from datetime import datetime, timezone
+
+import muocr_cite
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS docs(
@@ -188,7 +186,7 @@ def listing(con):
          "(SELECT COUNT(*) FROM blocks b WHERE b.sha256=d.sha256), "
          "(SELECT COUNT(*) FROM images i WHERE i.sha256=d.sha256), "
          "(SELECT COUNT(*) FROM aliases a WHERE a.doc=d.sha256), d.path, d.bib FROM docs d ORDER BY d.parsed_at DESC")
-    return [f"{s}\tpages={p}\tblocks={b}\timages={i}\taliases={al}\tcite={short_cite(bib) if bib else ''}\t{path}"
+    return [f"{s}\tpages={p}\tblocks={b}\timages={i}\taliases={al}\tcite={muocr_cite.short(bib) if bib else ''}\t{path}"
             for s, p, b, i, al, path, bib in con.execute(q)]
 
 
@@ -238,346 +236,26 @@ def forget(con, sid):
         purge(con, doc[0])
 
 
-# ---- bibliography: one CSL-JSON object per document (docs.bib) ----
-
-DOI_RE = re.compile(r"\b10\.\d{4,9}/[-._;()/:A-Za-z0-9]+")  # Crossref's pattern, unanchored for scanning text
-CSL_ACCEPT = "application/vnd.citationstyles.csl+json"
-
+# ---- citations: docs.bib holds the citation record of a document, read and written only by muocr_cite ----
 
 def doc_label(path, bib):
     """File name for search output, plus the short citation when the document has one."""
     name = os.path.basename(path or "") or "?"
-    return f"{name} ({short_cite(bib)})" if bib else name
-
-
-def _year(csl):
-    try:
-        return str(csl["issued"]["date-parts"][0][0] or "") or None
-    except (KeyError, IndexError, TypeError):
-        return None
-
-
-_PARTICLES = ("de", "da", "do", "dos", "das")
-
-
-def _name(a):
-    """(family, given) of a person with a Portuguese particle moved behind the given name, as the references of the
-    guides do it: Crossref's `de Oliveira, Gabriel` -> `Oliveira, Gabriel de` (`SANTOS, Luiz dos`, not `DOS SANTOS`)."""
-    family, given = a.get("family", ""), a.get("given", "")
-    first, _, rest = family.partition(" ")
-    if rest and first.lower() in _PARTICLES and rest.split()[0].lower() not in ("la", "las", "los", "le"):  # `de la Torre` stays whole
-        return rest, f"{given} {first.lower()}".strip()
-    return family, given
-
-
-def _author_names(csl):
-    # `Brasil. Ministério da Saúde` is cited in the text as `Brasil`; the full name stays in the reference
-    people = csl.get("author") or csl.get("editor") or []  # a book with editors only is cited by them
-    return [(a.get("literal") or "").partition(". ")[0] or _name(a)[0] or a.get("name") or "" for a in people]
-
-
-_ARTICLES = {"a", "o", "as", "os", "um", "uma", "uns", "umas"}
-
-
-def _lead_words(title):
-    """The words an entry by title starts with: the first one, plus the next when the first is an article (`A flor`)."""
-    w = title.split()
-    return w[:2] if len(w) > 1 and w[0].lower() in _ARTICLES else w[:1]
-
-
-def short_cite(bib):
-    """NBR 10520 call, without the parentheses: `Brasil, 2024` / `Polack; Thomas, 2020` / `Smith et al., 2020`
-    (4 or more authors) / `A flor [...], 2021` (no author: first word of the title)."""
-    csl = json.loads(bib)
-    names = [n for n in _author_names(csl) if n]
-    if names:
-        who = "; ".join(names) if len(names) <= 3 else f"{names[0]} et al."
-    else:
-        title, lead = (csl.get("title") or "?"), _lead_words(csl.get("title") or "?")
-        who = " ".join(lead) + (" [...]" if len(title.split()) > len(lead) else "")
-    return f"{who}, {_year(csl) or '[s. d.]'}"
-
-
-def fmt_reference(csl):
-    """One plain-text reference line; enough to paste, not a full style engine (use pandoc --citeproc for that)."""
-    names = []
-    for a in csl.get("author", []):
-        names.append(a["literal"] if a.get("literal") else f"{a.get('family', '')}, {a.get('given', '')}".strip(", "))
-    parts = ["; ".join(names), f"({_year(csl) or 's.d.'})", csl.get("title", ""), csl.get("container-title") or csl.get("publisher", "")]
-    vol = csl.get("volume", "")
-    if csl.get("issue"):
-        vol += f"({csl['issue']})"
-    if csl.get("page"):
-        vol += f":{csl['page']}"
-    parts.append(vol)
-    for k, label in (("DOI", "doi:"), ("URL", "")):
-        if csl.get(k):
-            parts.append(label + csl[k])
-    return ". ".join(p.strip().rstrip(".") for p in parts if p and p.strip())
-
-
-def to_bibtex(csl, key):
-    kind = {"article-journal": "article", "book": "book", "report": "techreport", "chapter": "incollection",
-            "thesis": "phdthesis"}.get(csl.get("type"), "misc")
-    authors = " and ".join(f"{{{a['literal']}}}" if a.get("literal") else f"{a.get('family', '')}, {a.get('given', '')}"
-                           for a in csl.get("author", []))
-    fields = {"author": authors, "title": csl.get("title"), "year": _year(csl), "volume": csl.get("volume"),
-              "number": csl.get("issue") or (csl.get("number") if kind == "techreport" else None),
-              "pages": (csl.get("page") or "").replace("-", "--") or None, "eid": csl.get("article-number"), "doi": csl.get("DOI"), "url": csl.get("URL"),
-              "journal" if kind == "article" else "booktitle" if kind == "incollection" else "howpublished":
-                  csl.get("container-title"),
-              "institution" if kind == "techreport" else "publisher": csl.get("publisher")}
-    esc = lambda k, v: v if k in ("doi", "url") else re.sub(r"[\\&%_#$]", lambda x: r"\textbackslash{}" if x.group() == "\\" else "\\" + x.group(), v)  # TeX specials
-    body = ",\n".join(f"  {k} = {{{esc(k, str(v))}}}" for k, v in fields.items() if v)
-    return f"@{kind}{{{key},\n{body}\n}}"
-
-
-_MESES = ["jan.", "fev.", "mar.", "abr.", "maio", "jun.", "jul.", "ago.", "set.", "out.", "nov.", "dez."]
-
-
-def _abnt_author(a):
-    if a.get("literal"):  # an institution: `Brasil. Ministério da Saúde` -> `BRASIL. Ministério da Saúde`
-        head, dot, rest = a["literal"].partition(". ")
-        return head.upper() + dot + rest
-    family, given = _name(a)
-    return f"{family.upper()}, {given}".strip(", ")
-
-
-def _people(lst):
-    """Up to 3 names in full; more than 3: the first and *et al.* (the norm allows both)."""
-    names = [_abnt_author(a) for a in lst]
-    return "; ".join(names) if len(names) <= 3 else names[0] + " *et al.*"
-
-
-def _accessed(csl):
-    try:
-        y, m, d = csl["accessed"]["date-parts"][0]
-        return d, _MESES[m - 1], y
-    except (KeyError, IndexError, TypeError, ValueError):
-        now = datetime.now()
-        return now.day, _MESES[now.month - 1], now.year  # a citation saved before `accessed` existed
-
-
-def _abnt_date(csl, day=False):
-    """`2024`, `set. 2024` (month known) or `15 set. 2024` (day wanted and known); `[s. d.]` without a year."""
-    try:
-        parts = csl["issued"]["date-parts"][0]
-    except (KeyError, IndexError, TypeError):
-        return "[s. d.]"
-    if not parts or not parts[0]:
-        return "[s. d.]"
-    out = [str(parts[0])]
-    if len(parts) > 1 and parts[1] and 1 <= parts[1] <= 12:
-        out.insert(0, _MESES[parts[1] - 1])
-        if day and len(parts) > 2 and parts[2]:
-            out.insert(0, str(parts[2]))
-    return " ".join(out)
-
-
-def _title_entry(title):
-    """An entry by title: the first word in capitals (with the next one when the first is an article), no highlight."""
-    w, n = title.split(), len(_lead_words(title))
-    return " ".join([x.upper() for x in w[:n]] + w[n:])
-
-
-def _abnt_title(title):
-    """Only the title is highlighted, not the subtitle after the colon."""
-    main, sep, sub = title.partition(": ")
-    return f"**{main}**{sep}{sub}"
-
-
-def _imprint(csl, year, online):
-    """`Place: Publisher, year`. What is missing is flagged for a printed work (`[S. l.]`, `[s. n.]`) and left out online."""
-    place, pub = csl.get("publisher-place"), csl.get("publisher")
-    if place and pub:
-        head = f"{place}: {pub}"
-    elif place:
-        head = place if online else f"{place}: [*s. n.*]"
-    elif pub:
-        head = pub if online else f"[*S. l.*]: {pub}"
-    else:
-        head = "" if online else "[*S. l.: s. n.*]"
-    return f"{head}, {year}" if head else year
-
-
-def to_abnt(csl):
-    """ABNT NBR 6023 reference. `**bold**` is the highlighted title, `*italic*` the Latin expressions (*In*, *et al.*, [*S. l.*]).
-    Models: journal article, book chapter, conference paper, thesis, legislation; everything else (guides, reports, books,
-    web pages, datasets) takes the book layout. Set `publisher-place`, `edition`, `editor`, `genre` and `event-title`
-    where they apply."""
-    typ, title = csl.get("type"), csl.get("title", "")
-    authors, editors = csl.get("author") or [], csl.get("editor") or []
-    online = bool(csl.get("DOI") or csl.get("URL"))  # [S. l.] is for printed works; online the place may be left out
-    who = _people(authors) if authors else _people(editors) + " (org.)" if editors else ""
-    by_title = not who
-    ed = _people(editors) + " (org.)" if editors else ""
-    year = _year(csl) or "[s. d.]"
-    pages = f"p. {str(csl['page']).replace('–', '-')}" if csl.get("page") else str(csl.get("article-number", ""))  # e-location replaces the pages
-    edition = str(csl.get("edition", ""))  # a source may send the number as a number
-    shown = _title_entry(title) if by_title else title  # an entry by title has no highlight
-    edition = f"{edition}. ed." if edition.isdigit() and edition != "1" else "" if edition == "1" else edition
-    container = csl.get("container-title", "")
-    if typ == "article-journal" or (typ == "legislation" and container):
-        where = ", ".join(x for x in (f"**{container}**" if container else "", csl.get("publisher-place", ""),
-                                      f"v. {csl['volume']}" if csl.get("volume") else "",
-                                      f"n. {csl['issue']}" if csl.get("issue") else "", pages,
-                                      _abnt_date(csl, day=typ == "legislation")) if x)
-        parts = [who, shown, where]
-    elif typ == "chapter" and container:
-        parts = [who, shown,
-                 "*In*: " + (ed + ". " if ed else "") + _abnt_title(container), edition, _imprint(csl, year, online), pages]
-    elif typ == "paper-conference":
-        ev = csl.get("event-title")
-        event = ", ".join(x for x in (ev.upper() if ev else "", _year(csl) or "", csl.get("event-place", "")) if x) if ev else ""
-        parts = [who, shown,
-                 "*In*: " + (event + ". " if event else "") + (_abnt_title(container) if container else "**Anais** [...]"),
-                 edition, _imprint(csl, year, online), pages]
-    elif typ == "thesis" and csl.get("genre"):
-        bits = ", ".join(x for x in (csl.get("publisher", ""), csl.get("publisher-place") or ("" if online else "[*S. l.*]"), year) if x)
-        parts = [who, shown if by_title else _abnt_title(title), year, f"{csl['genre']} – {bits}"]
-    else:
-        t = shown if by_title or typ == "legislation" else _abnt_title(title)
-        parts = [who, t + (f". {csl['number']}" if csl.get("number") else ""), edition, _imprint(csl, year, online)]
-    tail = ""
-    if csl.get("DOI"):
-        tail = f" DOI: {csl['DOI'] if csl['DOI'].startswith('http') else 'https://doi.org/' + csl['DOI']}."
-    elif csl.get("URL"):
-        tail = f" Disponível em: {csl['URL']}. Acesso em: {' '.join(map(str, _accessed(csl)))}."
-    end = lambda p: p if p.rstrip("*")[-1:] in (".", "?", "!") else p + "."  # "Qual a dose?" takes no period
-    return " ".join(end(p.strip()) for p in parts if p and p.strip()) + tail
-
-
-def render(csl, sid, fmt):
-    if fmt == "abnt":
-        return to_abnt(csl)
-    if fmt == "bibtex":
-        return to_bibtex(csl, cite_key(csl, sid))
-    return {**csl, "id": cite_key(csl, sid)}  # csl: the document's key always wins
-
-
-def cite_key(csl, sid):
-    names = [n for n in _author_names(csl) if n]
-    base = re.sub(r"[^a-z0-9]", "", unicodedata.normalize("NFKD", names[0] if names else "doc").encode("ascii", "ignore").decode().lower())
-    return f"{base or 'doc'}{_year(csl) or ''}_{sid}"  # the doc id keeps keys unique
+    return f"{name} ({muocr_cite.short(bib)})" if bib else name
 
 
 def detect_dois(con, sid, pages=2):
-    """DOIs printed on the first pages of an indexed document, in order, without duplicates. Offline."""
+    """DOIs printed on the first pages of an indexed document. Offline."""
     row = con.execute("SELECT sha256 FROM docs WHERE short_id=?", (sid,)).fetchone()
     if not row:
         sys.exit(f"error: no indexed document {sid}")
-    found = []
-    for (md,) in con.execute("SELECT md FROM blocks WHERE sha256=? AND page<=? ORDER BY page, block", (row[0], pages)):
-        text = html.unescape(md or "").translate({0x2010: "-", 0x2011: "-", 0x2012: "-", 0x2013: "-", 0x2014: "-"})
-        for m in DOI_RE.findall(text):
-            doi = m.rstrip(".,;:-_")
-            while doi.endswith(")") and doi.count(")") > doi.count("("):
-                doi = doi[:-1]
-            if doi.lower() not in (d.lower() for d in found):
-                found.append(doi)
-    return found
+    rows = con.execute("SELECT md FROM blocks WHERE sha256=? AND page<=? ORDER BY page, block", (row[0], pages))
+    return muocr_cite.find_dois(md for (md,) in rows)
 
 
-CSL_KEEP = ("type", "title", "author", "issued", "container-title", "volume", "issue", "page", "DOI", "URL",
-            "publisher", "ISSN", "ISBN", "number", "publisher-place", "edition", "editor", "genre", "event-title",
-            "event-place")
-CSL_TYPES = {"journal-article": "article-journal", "book-chapter": "chapter", "posted-content": "article",
-             "proceedings-article": "paper-conference", "dissertation": "thesis", "monograph": "book",
-             "reference-book": "book", "report-component": "report", "standard": "standard"}
-
-
-def clean_csl(raw):
-    """doi.org answers with Crossref's whole record (affiliations, reference list, Crossref-only types).
-    Keep the citation fields and map the type to CSL's vocabulary."""
-    csl = {k: raw[k] for k in CSL_KEEP if raw.get(k)}
-    csl["type"] = CSL_TYPES.get(csl.get("type"), csl.get("type", "article"))
-    # an institution comes as {"name": ...} (Crossref) and is stored as {"literal": ...}
-    for role in ("author", "editor"):
-        if role in csl:
-            csl[role] = [{"literal": a["name"]} if a.get("name") and not a.get("family") else
-                         {k: a[k] for k in ("family", "given", "literal") if a.get(k)} for a in csl[role]]
-    csl.setdefault("author", [])
-    if not _year(csl):  # [[null]], [[]] or no year at all
-        csl.pop("issued", None)
-    return csl
-
-
-def fetch_csl(doi):
-    """CSL-JSON for a DOI from doi.org (Crossref, DataCite, mEDRA). Only the DOI leaves the machine."""
-    mail = os.environ.get("MUOCR_MAILTO")
-    ua = "muocr/1" + (f" (mailto:{mail})" if mail else "")
-    req = urllib.request.Request("https://doi.org/" + urllib.parse.quote(doi, safe="/()"),
-                                 headers={"Accept": CSL_ACCEPT, "User-Agent": ua})
-    try:
-        with urllib.request.urlopen(req, timeout=10) as r:
-            csl = clean_csl(json.loads(r.read().decode("utf-8")))
-    except urllib.error.HTTPError as e:
-        sys.exit(f"error: doi.org answered {e.code} for {doi} ({'DOI not found; check the OCR digits' if e.code == 404 else 'no metadata'})")
-    except (urllib.error.URLError, OSError, ValueError) as e:
-        sys.exit(f"error: cannot fetch {doi}: {e}")
-    if csl.get("type") == "article-journal" and not csl.get("page") and (num := fetch_article_number(doi, ua)):
-        csl["article-number"] = num
-    return csl
-
-
-def fetch_article_number(doi, ua):
-    """Crossref's `article-number` (the e-location: `e07322020`, `18382`) of an article that has no pages. doi.org's CSL
-    leaves it out, so ask Crossref's API. Best effort: no number is a normal answer."""
-    req = urllib.request.Request("https://api.crossref.org/works/" + urllib.parse.quote(doi, safe="/()"), headers={"User-Agent": ua})
-    try:
-        with urllib.request.urlopen(req, timeout=10) as r:
-            return str(json.loads(r.read().decode("utf-8")).get("message", {}).get("article-number") or "")
-    except (urllib.error.URLError, OSError, ValueError) as e:
-        print(f"note: no article-number for {doi}: {e}", file=sys.stderr)  # a failed lookup is not "the article has none"
-        return ""
-
-
-def _date_parts(key, v):
-    """`2026-10-22` (or `2021-09`, `2021` for `issued`) as CSL date-parts; `accessed` needs the whole day."""
-    try:
-        p = [int(x) for x in v.split("-")]
-        if not 1 <= len(p) <= 3 or not 1000 <= p[0] <= 9999 or (key == "accessed" and len(p) != 3):
-            raise ValueError
-        datetime(*p, *[1] * (3 - len(p)))  # checks the month and the day
-    except (ValueError, TypeError):
-        sys.exit(f"error: {key} wants YYYY-MM-DD{'' if key == 'accessed' else ' (month and day optional)'}, got {v!r}")
-    return p
-
-
-def csl_from_fields(pairs, base=None):
-    """Build/update CSL-JSON from `key=value` strings. `author` is `Family, Given; Family2, Given2`, or one name with no comma
-    (an institution: stored as a literal). `year` becomes `issued`; `issued` and `accessed` take a date (`2026-10-22`)."""
-    csl = dict(base or {})
-    for kv in pairs:
-        k, sep, v = kv.partition("=")
-        if not sep or not k.strip() or not v.strip():
-            sys.exit(f"error: --set wants key=value, got {kv!r}")
-        k, v = k.strip(), v.strip()
-        if k == "year":
-            if not v.isdigit():
-                sys.exit(f"error: year must be a number, got {v!r}")
-            csl["issued"] = {"date-parts": [[int(v)]]}
-        elif k in ("issued", "accessed"):
-            csl[k] = {"date-parts": [_date_parts(k, v)]}
-        elif k in ("author", "editor"):
-            csl[k] = [{"family": n.split(",")[0].strip(), "given": n.partition(",")[2].strip()} if "," in n
-                             else {"literal": n.strip()} for n in v.split(";") if n.strip()]
-        else:
-            if k == "URL" and csl.get("URL") != v and not any(kv.startswith("accessed=") for kv in pairs):
-                csl.pop("accessed", None)  # the access date belongs to the old URL
-            csl[k] = v
-    if csl.get("container-title") and csl.get("type") == "report" and not any(kv.startswith("type=") for kv in pairs):
-        csl["type"] = "article-journal"  # a journal name without a type is an article, not a report
-    return csl
-
-
-def set_bib(con, sid, csl, src):
-    if csl.get("URL") and "accessed" not in csl:  # ABNT wants the day the source was read, not the day of the export
-        t = datetime.now()
-        csl = {**csl, "accessed": {"date-parts": [[t.year, t.month, t.day]]}}
+def set_bib(con, sid, record, src):
     with con:
-        n = con.execute("UPDATE docs SET bib=?, bib_src=? WHERE short_id=?",
-                        (json.dumps(csl, ensure_ascii=False), src, sid)).rowcount
+        n = con.execute("UPDATE docs SET bib=?, bib_src=? WHERE short_id=?", (record, src, sid)).rowcount
     if not n:
         sys.exit(f"error: no indexed document {sid}")
 
@@ -594,35 +272,30 @@ def cite(con, a):
         if bib and src == "manual" and a.doi and not a.force:
             sys.exit("error: this citation was entered by hand; -f to replace it with the DOI lookup")
         if a.doi:
-            csl = fetch_csl(re.sub(r"^(?:https?://(?:dx\.)?doi\.org/|doi:)", "", a.doi.strip(), flags=re.I))
-            print(f"found: {fmt_reference(csl)}", file=sys.stderr)
+            record, notes = muocr_cite.from_doi(a.doi)
+            for note in notes:
+                print(f"note: {note}", file=sys.stderr)
+            print(f"found: {muocr_cite.reference(record)}", file=sys.stderr)
             if not a.yes:
                 if not sys.stdin.isatty():
                     sys.exit("error: not a terminal; check the line above and rerun with --yes")
                 if input("save for doc:%s? [y/N] " % a.id).strip().lower() not in ("y", "s", "yes", "sim"):
                     sys.exit("not saved")
-            csl = csl_from_fields(a.set or [], csl)  # --set can fix a field the lookup got wrong
-            set_bib(con, a.id, csl, "doi")
+            set_bib(con, a.id, muocr_cite.with_fields(record, a.set or []), "doi")  # --set can fix a field the lookup got wrong
         else:
-            set_bib(con, a.id, csl_from_fields(a.set, json.loads(bib) if bib else {"type": "report"}), "manual")
+            set_bib(con, a.id, muocr_cite.with_fields(bib, a.set), "manual")
         bib = con.execute("SELECT bib FROM docs WHERE short_id=?", (a.id,)).fetchone()[0]
     if not bib:
         return f"no citation stored for doc:{a.id}; try `muocr cite {a.id} --detect`, then `--doi DOI`, or `--set title=... --set year=...`"
-    csl = json.loads(bib)
     fmt = "abnt" if a.abnt else "bibtex" if a.bibtex else "csl" if a.csl else None
     if fmt:
-        out = render(csl, a.id, fmt)
-        return out if fmt != "csl" else json.dumps(out, ensure_ascii=False, indent=2)
-    return f"{short_cite(bib)}\n{fmt_reference(csl)}"
+        return muocr_cite.reference(bib, fmt, a.id)
+    return f"{muocr_cite.short(bib)}\n{muocr_cite.reference(bib)}"
 
 
-def cite_all(con, fmt):
-    rows = [(sid, json.loads(bib)) for sid, bib in con.execute("SELECT short_id, bib FROM docs WHERE bib IS NOT NULL ORDER BY short_id")]
-    out = [render(csl, sid, fmt) for sid, csl in rows]
-    if fmt == "csl":
-        return json.dumps(out, ensure_ascii=False, indent=2)
-    plain = lambda s: unicodedata.normalize("NFKD", s.replace("*", "")).encode("ascii", "ignore").decode().casefold()  # Â sorts with A
-    return "\n\n".join(sorted(out, key=plain) if fmt == "abnt" else out)  # ABNT lists are alphabetical
+def cite_all(con, style):
+    rows = con.execute("SELECT short_id, bib FROM docs WHERE bib IS NOT NULL ORDER BY short_id")
+    return muocr_cite.reference_list(rows, style)
 
 
 def source_cropper(src):
@@ -690,6 +363,13 @@ def sha256_of(path):
 
 
 def main(argv=None):
+    try:
+        run(argv)
+    except muocr_cite.CitationError as e:
+        sys.exit(f"error: {e}")
+
+
+def run(argv):
     ap = argparse.ArgumentParser(prog="muocr", description="Query the local muocr index (filled by `muocr -i`).")
     ap.add_argument("--db", required=True, help="index file")
     sub = ap.add_subparsers(dest="cmd", required=True)
