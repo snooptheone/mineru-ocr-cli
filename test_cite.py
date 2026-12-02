@@ -123,11 +123,11 @@ assert abnt({"type": "article-journal", "title": "Qual a dose?", "author": [{"fa
                   "container-title": "Rev X", "issued": {"date-parts": [[2020]]}}) == "SILVA, A. Qual a dose? **Rev X**, 2020."
 # the access date is written once, when the citation is saved, not at every export
 run("cite", sid3, "--set", "URL=https://x.gov.br/guia")
-assert '"accessed"' in run("cite", sid3, "--csl"), "set_bib stores the access date"
+assert '"accessed"' in run("cite", sid3, "--csl"), "saving a URL stamps the access date"
 org = lookup({"type": "journal-article", "title": "T", "author": [{"name": "World Health Organization"}],
                    "issued": {"date-parts": [[2025]]}})
 assert org["author"] == [{"literal": "World Health Organization"}] and abnt(org).startswith("WORLD HEALTH ORGANIZATION. T."), abnt(org)
-# a new URL drops the old access date; set_bib then stamps a fresh one
+# a new URL drops the old access date and gets a fresh one
 old = fields(["URL=https://a"], {"accessed": {"date-parts": [[2020, 1, 2]]}, "URL": "https://a"})
 assert old["accessed"]["date-parts"] == [[2020, 1, 2]]
 new = fields(["URL=https://b"], {"accessed": {"date-parts": [[2020, 1, 2]]}, "URL": "https://a"})
@@ -147,6 +147,19 @@ assert c.reference(json.dumps(ed)) == "Oliveira, G de (org.). (2000). T", c.refe
 assert "editor = {de Oliveira, G}" in bibtex(ed) and "author" not in bibtex(ed), bibtex(ed)
 assert '"family": "de Oliveira"' in c.reference(json.dumps(ed), "csl", "k"), "CSL keeps the source name"
 assert c.reference(json.dumps({**ed, "author": ed["editor"]})).startswith("Oliveira, G de. (2000)"), "authors win over editors"
+# the plain and ABNT references write every page range with one hyphen
+for page in ("1\u20135", "1--5", "1-5", "1 \u2014 5"):
+    art = {"type": "article-journal", "title": "T", "container-title": "R", "page": page}
+    assert "p. 1-5" in abnt(art) and c.reference(json.dumps(art)).endswith(":1-5"), (page, abnt(art))
+# the real network adapter (c.http_get is still rebound here), with only urlopen replaced
+seen = []
+def urlopen(req, timeout=None):
+    seen.append((req.full_url, req.get_header("Accept"), req.get_header("User-agent"), timeout))
+    return contextlib.closing(io.BytesIO(b"body"))
+real_urlopen, c.urllib.request.urlopen = c.urllib.request.urlopen, urlopen
+assert real_get("https://doi.org/10.1/x", {"Accept": "a/b", "User-Agent": "muocr/1"}) == b"body"
+c.urllib.request.urlopen = real_urlopen
+assert seen == [("https://doi.org/10.1/x", "a/b", "muocr/1", 10)], seen
 # BibTeX page ranges
 for page in ("1\u20135", "1--5", "1-5", "1 \u2014 5"):
     assert "pages = {1--5}" in bibtex({"title": "T", "page": page}), page

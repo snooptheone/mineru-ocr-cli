@@ -86,6 +86,11 @@ def short(record):
     return f"{who}, {_year(csl) or '[s. d.]'}"
 
 
+def _pages(csl, dash):
+    """The page range with its dash, however it was typed or OCR'd, written as `dash`."""
+    return re.sub(r"\s*[-\u2010-\u2015]+\s*", dash, str(csl.get("page") or ""))
+
+
 def _plain(csl):
     """One plain-text reference line; enough to paste, not a full style engine (use pandoc --citeproc for that)."""
     def listed(people):
@@ -98,7 +103,7 @@ def _plain(csl):
     if csl.get("issue"):
         vol += f"({csl['issue']})"
     if csl.get("page"):
-        vol += f":{csl['page']}"
+        vol += f":{_pages(csl, '-')}"
     parts.append(vol)
     for k, label in (("DOI", "doi:"), ("URL", "")):
         if csl.get(k):
@@ -115,7 +120,7 @@ def _bibtex(csl, key):
 
     fields = {"author": joined("author"), "editor": joined("editor"), "title": csl.get("title"), "year": _year(csl), "volume": csl.get("volume"),
               "number": csl.get("issue") or (csl.get("number") if kind == "techreport" else None),
-              "pages": re.sub(r"\s*[-\u2010-\u2015]+\s*", "--", str(csl.get("page") or "")) or None, "eid": csl.get("article-number"), "doi": csl.get("DOI"), "url": csl.get("URL"),
+              "pages": _pages(csl, "--") or None, "eid": csl.get("article-number"), "doi": csl.get("DOI"), "url": csl.get("URL"),
               "journal" if kind == "article" else "booktitle" if kind == "incollection" else "howpublished":
                   csl.get("container-title"),
               "institution" if kind == "techreport" else "publisher": csl.get("publisher")}
@@ -204,7 +209,7 @@ def _abnt(csl):
     by_title = not who
     ed = _people(editors) + " (org.)" if editors else ""
     year = _year(csl) or "[s. d.]"
-    pages = f"p. {str(csl['page']).replace('–', '-')}" if csl.get("page") else str(csl.get("article-number", ""))  # e-location replaces the pages
+    pages = f"p. {_pages(csl, '-')}" if csl.get("page") else str(csl.get("article-number", ""))  # e-location replaces the pages
     edition = str(csl.get("edition", ""))  # a source may send the number as a number
     shown = _title_entry(title) if by_title else title  # an entry by title has no highlight
     edition = f"{edition}. ed." if edition.isdigit() and edition != "1" else "" if edition == "1" else edition

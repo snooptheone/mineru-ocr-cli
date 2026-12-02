@@ -229,6 +229,7 @@ EOP
 "$W" read doc:abababa/page:1/block:1 --image -o "$T/no.png" >/dev/null 2>&1 && fail "image from a block without one"
 "$W" read doc:ffff/page:1 >/dev/null 2>&1 && fail "unknown doc read"
 "$W" list | grep -q $'^abababa\tpages=2\tblocks=2\timages=1\t' || fail "list"
+PYTHONSAFEPATH=1 "$W" list >/dev/null || fail "PYTHONSAFEPATH hides muocr_cite from the helper"
 [[ "$("$W" status "$T/in/known.pdf")" == "indexed doc:"*" pages=3 "* ]] || fail "status of an indexed file"
 [[ "$("$W" status "$T/in/new.pdf")" == "not-indexed" ]] || fail "status of an unknown file"
 [[ "$("$W" status "$T/in/changed.pdf")" == "not-indexed"$'\n'"stale doc:cdcdcdc "* ]] || fail "status of a changed file"

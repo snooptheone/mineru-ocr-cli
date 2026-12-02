@@ -5,6 +5,7 @@ set -euo pipefail
 export HF_HUB_DISABLE_IMPLICIT_TOKEN=1   # a stale HF token breaks the model load
 # Silence third-party noise (transformers rope/use_fast notices, Python FutureWarnings, the
 # torch NCCL exit warning, vLLM INFO lines). Errors still show.
+unset PYTHONSAFEPATH   # it would hide muocr_cite.py, next to muocr_index.py, from the helper
 export TRANSFORMERS_VERBOSITY=error PYTHONWARNINGS=ignore TORCH_CPP_LOG_LEVEL=ERROR VLLM_LOGGING_LEVEL=WARNING
 
 help_text() {
