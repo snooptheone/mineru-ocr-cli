@@ -59,7 +59,7 @@ INDEX (filled by -i; the commands below only read it, except forget and cite --d
                    the polite pool), show it, ask before saving (--yes skips the question)
     --set K=V      set a field by hand, repeatable: title, author ("Family, Given; ..." or one
                    institution name), year, issued (YYYY-MM-DD, day and month optional), accessed (YYYY-MM-DD, the day
-                   you read the URL; else the day the URL was saved), type (default report), publisher, container-title,
+                   you read the URL; else the day the URL was saved), type (unset: article-journal with a container-title, else report), publisher, container-title,
                    volume, issue, page, article-number, publisher-place, edition, editor (like author), genre (thesis: "Dissertação (Mestrado em X)"),
                    event-title, event-place, number (report), DOI, URL. Needed for guides with no DOI. -f lets --doi
                    replace a hand-entered citation.
@@ -108,7 +108,7 @@ KIT="$REPO/.venv/bin/mineru-kit"
 [[ -x "$KIT" ]] || { echo "error: $KIT not found; run $REPO/install.sh again" >&2; exit 1; }
 
 DB="${MUOCR_DB:-${XDG_DATA_HOME:-$HOME/.local/share}/muocr/index.db}"
-IDX=("$REPO/.venv/bin/python" -W ignore "$REPO/muocr_index.py" --db "$DB")  # not -I: it would drop PYTHONWARNINGS
+IDX=("$REPO/.venv/bin/python" -W ignore "$REPO/muocr_index.py" --db "$DB")  # not -I: it would drop PYTHONWARNINGS and the repo from sys.path
 # A file literally named like a subcommand is still a file.
 case "${1:-}" in search|read|list|forget|status|merge|cite) [[ -f "$1" ]] || exec "${IDX[@]}" "$@" ;; esac
 

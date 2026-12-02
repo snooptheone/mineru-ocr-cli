@@ -39,6 +39,11 @@ def _year(csl):
         return None
 
 
+def _kind(csl):
+    """The type of a record. One entered by hand stores none unless `--set type=` gave it."""
+    return csl.get("type") or ("article-journal" if csl.get("container-title") else "report")
+
+
 _PARTICLES = ("de", "da", "do", "dos", "das")
 
 
@@ -46,7 +51,8 @@ def _name(a):
     """(family, given) of a person with a Portuguese particle moved behind the given name, as the references of the
     guides do it: Crossref's `de Oliveira, Gabriel` -> `Oliveira, Gabriel de` (`SANTOS, Luiz dos`, not `DOS SANTOS`)."""
     family, given = a.get("family", ""), a.get("given", "")
-    first, _, rest = family.partition(" ")
+    first, _, rest = family.strip().partition(" ")
+    family, rest = family.strip(), rest.strip()
     if rest and first.lower() in _PARTICLES and rest.split()[0].lower() not in ("la", "las", "los", "le"):  # `de la Torre` stays whole
         return rest, f"{given} {first.lower()}".strip()
     return family, given
@@ -82,10 +88,12 @@ def short(record):
 
 def _plain(csl):
     """One plain-text reference line; enough to paste, not a full style engine (use pandoc --citeproc for that)."""
-    names = []
-    for a in csl.get("author", []):
-        names.append(a["literal"] if a.get("literal") else f"{a.get('family', '')}, {a.get('given', '')}".strip(", "))
-    parts = ["; ".join(names), f"({_year(csl) or 's.d.'})", csl.get("title", ""), csl.get("container-title") or csl.get("publisher", "")]
+    def listed(people):
+        return "; ".join(a["literal"] if a.get("literal") else ", ".join(_name(a)).strip(", ") for a in people)
+
+    authors, editors = csl.get("author") or [], csl.get("editor") or []
+    who = listed(authors) if authors else listed(editors) + " (org.)" if editors else ""
+    parts = [who, f"({_year(csl) or 's.d.'})", csl.get("title", ""), csl.get("container-title") or csl.get("publisher", "")]
     vol = csl.get("volume", "")
     if csl.get("issue"):
         vol += f"({csl['issue']})"
@@ -100,12 +108,14 @@ def _plain(csl):
 
 def _bibtex(csl, key):
     kind = {"article-journal": "article", "book": "book", "report": "techreport", "chapter": "incollection",
-            "thesis": "phdthesis"}.get(csl.get("type"), "misc")
-    authors = " and ".join(f"{{{a['literal']}}}" if a.get("literal") else f"{a.get('family', '')}, {a.get('given', '')}"
-                           for a in csl.get("author", []))
-    fields = {"author": authors, "title": csl.get("title"), "year": _year(csl), "volume": csl.get("volume"),
+            "thesis": "phdthesis"}.get(_kind(csl), "misc")
+    def joined(role):  # names as the source gave them: BibTeX styles handle particles themselves
+        return " and ".join(f"{{{a['literal']}}}" if a.get("literal") else f"{a.get('family', '')}, {a.get('given', '')}"
+                            for a in csl.get(role) or [])
+
+    fields = {"author": joined("author"), "editor": joined("editor"), "title": csl.get("title"), "year": _year(csl), "volume": csl.get("volume"),
               "number": csl.get("issue") or (csl.get("number") if kind == "techreport" else None),
-              "pages": (csl.get("page") or "").replace("-", "--") or None, "eid": csl.get("article-number"), "doi": csl.get("DOI"), "url": csl.get("URL"),
+              "pages": re.sub(r"\s*[-\u2010-\u2015]+\s*", "--", str(csl.get("page") or "")) or None, "eid": csl.get("article-number"), "doi": csl.get("DOI"), "url": csl.get("URL"),
               "journal" if kind == "article" else "booktitle" if kind == "incollection" else "howpublished":
                   csl.get("container-title"),
               "institution" if kind == "techreport" else "publisher": csl.get("publisher")}
@@ -187,7 +197,7 @@ def _abnt(csl):
     Models: journal article, book chapter, conference paper, thesis, legislation; everything else (guides, reports, books,
     web pages, datasets) takes the book layout. Set `publisher-place`, `edition`, `editor`, `genre` and `event-title`
     where they apply."""
-    typ, title = csl.get("type"), csl.get("title", "")
+    typ, title = _kind(csl), csl.get("title", "")
     authors, editors = csl.get("author") or [], csl.get("editor") or []
     online = bool(csl.get("DOI") or csl.get("URL"))  # [S. l.] is for printed works; online the place may be left out
     who = _people(authors) if authors else _people(editors) + " (org.)" if editors else ""
@@ -237,7 +247,7 @@ def _render(csl, doc_id, style):
     if style == "bibtex":
         return _bibtex(csl, _key(csl, doc_id))
     if style == "csl":
-        return {**csl, "id": _key(csl, doc_id)}  # csl: the document's key always wins
+        return {**csl, "type": _kind(csl), "id": _key(csl, doc_id)}  # csl: the document's key always wins
     raise ValueError(f"unknown style {style!r}")
 
 
@@ -338,8 +348,6 @@ def _apply(pairs, base=None):
             if k == "URL" and csl.get("URL") != v and not any(kv.startswith("accessed=") for kv in pairs):
                 csl.pop("accessed", None)  # the access date belongs to the old URL
             csl[k] = v
-    if csl.get("container-title") and csl.get("type") == "report" and not any(kv.startswith("type=") for kv in pairs):
-        csl["type"] = "article-journal"  # a journal name without a type is an article, not a report
     return csl
 
 
@@ -361,7 +369,7 @@ def from_doi(doi, fetch=None):
 
 def with_fields(record, pairs):
     """A new record: `record` (or an empty one when None) with the `key=value` pairs of `--set` applied."""
-    return _stamp(_apply(pairs, _load(record) if record else {"type": "report"}))
+    return _stamp(_apply(pairs, _load(record) if record else {}))
 
 
 def find_dois(texts):

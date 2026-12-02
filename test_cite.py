@@ -134,8 +134,24 @@ new = fields(["URL=https://b"], {"accessed": {"date-parts": [[2020, 1, 2]]}, "UR
 assert new["accessed"]["date-parts"] != [[2020, 1, 2]], new
 # an institution is cited as `Brasil` in the text; a hand-entered journal name makes it an article
 assert short(g) == "Brasil, 2024" and "{brasil2024_x," in bibtex(g, "x"), short(g)
-assert fields(["container-title=BEPA"], {"type": "report"})["type"] == "article-journal"
-assert fields(["container-title=BEPA", "type=report"], {"type": "report"})["type"] == "report", "explicit type wins"
+# the type is stored only when --set gives it; without one the output derives it, and a stored one never changes
+assert "type" not in fields(["title=T"]) and "type" not in fields(["container-title=BEPA"])
+assert fields(["container-title=BEPA"], fields(["type=report"]))["type"] == "report", "a later --set keeps the chosen type"
+j = {"title": "T", "container-title": "BEPA"}
+assert bibtex(j).startswith("@article{") and '"type": "article-journal"' in c.reference(json.dumps(j), "csl", "k")
+assert abnt(j) == "T. **BEPA**, [s. d.].", abnt(j)
+assert bibtex({"title": "T"}).startswith("@techreport{") and '"type": "report"' in c.reference(json.dumps({"title": "T"}), "csl", "k")
+# editors only: the plain line and BibTeX name them too
+ed = {"type": "book", "title": "T", "editor": [{"family": "de Oliveira", "given": "G"}], "issued": {"date-parts": [[2000]]}}
+assert c.reference(json.dumps(ed)) == "Oliveira, G de (org.). (2000). T", c.reference(json.dumps(ed))
+assert "editor = {de Oliveira, G}" in bibtex(ed) and "author" not in bibtex(ed), bibtex(ed)
+assert '"family": "de Oliveira"' in c.reference(json.dumps(ed), "csl", "k"), "CSL keeps the source name"
+assert c.reference(json.dumps({**ed, "author": ed["editor"]})).startswith("Oliveira, G de. (2000)"), "authors win over editors"
+# BibTeX page ranges
+for page in ("1\u20135", "1--5", "1-5", "1 \u2014 5"):
+    assert "pages = {1--5}" in bibtex({"title": "T", "page": page}), page
+# a blank family name (spaces after a particle) does not crash
+assert abnt({"type": "book", "title": "T", "author": [{"family": "de  ", "given": "A"}]}).startswith("DE, A. ")
 try:
     run("cite", sid3, "--abnt", "--bibtex")
     raise AssertionError("two formats accepted")
