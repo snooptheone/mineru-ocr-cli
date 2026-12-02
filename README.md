@@ -45,7 +45,7 @@ If one file in a batch fails, the others are still written, the failure is liste
 
 ## Requirements
 
-`uv`, an NVIDIA GPU with 8 GB or more of free VRAM, and about 8 GB of disk for the environment. `muocr.sh` is the wrapper body; `install.sh` prepends the repo path and installs it, so run `install.sh` from a permanent clone and re-run it if you move the repo or pull changes to `muocr.sh` (`muocr_index.py` is read from the repo, so an old wrapper can fall out of step with a new helper). `./test_scripts.sh` checks the scripts against a fake `uv`, and runs `test_index.py` (ingest, figure crop, block numbers) when `.venv` exists or `MUOCR_TEST_PY` points to the MinerU venv's python.
+Linux (the scripts use bash 4+ and GNU coreutils), `uv`, an NVIDIA GPU with 8 GB or more of free VRAM, and about 8 GB of disk for the environment. `muocr.sh` is the wrapper body; `install.sh` prepends the repo path and installs it, so run `install.sh` from a permanent clone and re-run it if you move the repo or pull changes to `muocr.sh` (`muocr_index.py` is read from the repo, so an old wrapper can fall out of step with a new helper). `./test_scripts.sh` checks the scripts against a fake `uv`, and runs `test_index.py` (ingest, figure crop, block numbers) when `.venv` exists or `MUOCR_TEST_PY` points to the MinerU venv's python.
 
 ## Notes
 
@@ -53,3 +53,7 @@ If one file in a batch fails, the others are still written, the failure is liste
 - MinerU's downloader cannot pin a model revision. `install.sh` downloads the models only when `mineru-kit models verify --tier standard` fails, so re-running it never replaces models you already tested. They live in `~/.mineru/models`; `uninstall.sh` leaves them, and also leaves the search index (`~/.local/share/muocr/`).
 - `mineru parse` with the managed local server did not start on an 8 GB card (the vLLM engine restarted until it gave up), so the wrapper uses `mineru-kit parse`, which runs the model in-process.
 - Loading the model takes minutes on the first run; a 4-page scan then took about 8 s of inference.
+
+## License
+
+[MIT](LICENSE). MinerU is installed as a dependency and has [its own license](https://github.com/opendatalab/MinerU/blob/master/LICENSE.md).
