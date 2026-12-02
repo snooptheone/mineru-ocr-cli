@@ -26,7 +26,7 @@ If one file in a batch fails, the others are still written, the failure is liste
 
 ## Local index
 
-`muocr -i` parses the whole file once and stores the result in SQLite (`$MUOCR_DB`, default `~/.local/share/muocr/index.db`). It is opt-in, so plain `muocr` never touches the database. With `-i` alone no `.md` is written; `-m` adds it. `-i` refuses `-p`, so the index always holds a whole document. The database uses WAL mode, so keep it on a local disk, not a synced or network folder. There is no daemon, no network and no telemetry: `muocr_index.py` uses the standard library plus the `mineru`/`docvortex` packages already in `.venv`.
+`muocr -i` parses the whole file once and stores the result in SQLite (`$MUOCR_DB`, default `~/.local/share/muocr/index.db`). It is opt-in, so plain `muocr` never touches the database. With `-i` alone no `.md` is written; `-m` adds it. `-i` refuses `-p`, so the index always holds a whole document. The database uses WAL mode, so keep it on a local disk, not a synced or network folder. There is no daemon, no network and no telemetry: `muocr_index.py` and `muocr_cite.py` (citations) use the standard library plus the `mineru`/`docvortex` packages already in `.venv`.
 
 - One FTS5 row per block, keyed by the locator `doc:<short_id>/page:<N>/block:<M>`. It has the shape of `mineru read` locators, but the numbers are not interchangeable: `M` is the block's position in the page, `short_id` is a prefix of the file's sha256. Search ignores case and accents, and the last word matches as a prefix.
 - `muocr status FILE`, `muocr search QUERY [-n N] [--doc ID]`, `muocr read LOCATOR`, `muocr list`, `muocr cite ID`, `muocr merge KEEP_ID DROP_ID`, `muocr forget ID`.
@@ -45,7 +45,7 @@ If one file in a batch fails, the others are still written, the failure is liste
 
 ## Requirements
 
-Linux (the scripts use bash 4+ and GNU coreutils), `uv`, an NVIDIA GPU with 8 GB or more of free VRAM, and about 8 GB of disk for the environment. `muocr.sh` is the wrapper body; `install.sh` prepends the repo path and installs it, so run `install.sh` from a permanent clone and re-run it if you move the repo or pull changes to `muocr.sh` (`muocr_index.py` is read from the repo, so an old wrapper can fall out of step with a new helper). `./test_scripts.sh` checks the scripts against a fake `uv`, and runs `test_index.py` (ingest, figure crop, block numbers) when `.venv` exists or `MUOCR_TEST_PY` points to the MinerU venv's python.
+Linux (the scripts use bash 4+ and GNU coreutils), `uv`, an NVIDIA GPU with 8 GB or more of free VRAM, and about 8 GB of disk for the environment. `muocr.sh` is the wrapper body; `install.sh` prepends the repo path and installs it, so run `install.sh` from a permanent clone and re-run it if you move the repo or pull changes to `muocr.sh` (`muocr_index.py` is read from the repo, so an old wrapper can fall out of step with a new helper). `./test_scripts.sh` checks the scripts against a fake `uv`, runs `test_cite.py` (citations, standard library only), and runs `test_index.py` (ingest, figure crop, block numbers) when `.venv` exists or `MUOCR_TEST_PY` points to the MinerU venv's python.
 
 ## Notes
 

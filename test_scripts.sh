@@ -9,7 +9,7 @@ trap 'rm -rf "$T"' EXIT
 
 R="$T/a\$b c"
 mkdir -p "$T/bin" "$T/home" "$R" "$T/in"
-cp "$SRC"/{install.sh,uninstall.sh,lib.sh,muocr.sh,muocr_index.py} "$R/"; cp -r "$SRC/completions" "$R/"
+cp "$SRC"/{install.sh,uninstall.sh,lib.sh,muocr.sh,muocr_index.py,muocr_cite.py} "$R/"; cp -r "$SRC/completions" "$R/"
 
 # fake mineru-kit: logs its args; `parse` writes <stem>.md (with a base64 image), or <stem>.json with
 # --format middle_json, into the -o dir for each input, except files named bad*, which make it exit 1;
@@ -272,6 +272,9 @@ bash "$R/uninstall.sh" >/dev/null
 bash "$R/uninstall.sh" >/dev/null || fail "uninstall not idempotent"
 bash "$R/uninstall.sh" --purge >/dev/null
 [[ ! -e "$R/.venv" ]] || fail "--purge kept .venv"
+
+# citations need only the standard library
+python3 -I "$SRC/test_cite.py" "$SRC" >/dev/null || fail "test_cite.py"
 
 # ingest (render, figure crop, block numbers) needs the real MinerU venv: skipped without it
 PYT="${MUOCR_TEST_PY:-$SRC/.venv/bin/python}"
