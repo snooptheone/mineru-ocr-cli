@@ -221,6 +221,8 @@ assert m.plain_text("<table><tr><td>CICr &gt; 50</td><td>7,5mg</td></tr></table>
 EOP
 [[ "$("$W" search AMICACINA)" == "doc:abababa/page:1/block:1"$'\t'"text"$'\t'*"[amicacina]"* ]] || fail "search (case/accent-insensitive)"
 [[ -z "$("$W" search inexistente)" ]] || fail "search should be empty"
+msg="$("$W" cite abababa --set year=x 2>&1)" && fail "a bad --set exited 0"
+[[ "$msg" == "error: year must be a number"* ]] || fail "a citation error is not a one-line message: $msg"
 [[ "$("$W" search 'amicacina" NEAR(' 2>&1)" != *rror* ]] || fail "search must not break on FTS syntax"
 [[ "$("$W" search 'amicacina"' 2>&1)" == *amicacina* ]] || fail "search with a stray quote"
 [[ "$("$W" read doc:abababa/page:2)" == *"](doc:abababa/page:2/block:5)"* ]] || fail "read page"

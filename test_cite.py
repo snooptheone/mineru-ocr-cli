@@ -3,6 +3,7 @@
 """
 import atexit
 import contextlib
+import http.client
 import io
 import json
 import os
@@ -247,6 +248,17 @@ try:
     raise AssertionError("a dead network accepted")
 except c.CitationError as e:
     assert "cannot fetch 10.1/x" in str(e), e
+# a response cut in the middle is an HTTPException, not an OSError: same message, same note
+def cut(url, headers):
+    raise http.client.IncompleteRead(b"")
+def cut_second(url, headers):
+    return cut(url, headers) if "api.crossref.org" in url else crossref(url, headers)
+try:
+    c.from_doi("10.1/x", fetch=cut)
+    raise AssertionError("a cut response accepted")
+except c.CitationError as e:
+    assert "cannot fetch 10.1/x" in str(e), e
+assert "IncompleteRead" in c.from_doi("10.1/x", fetch=cut_second)[1][0]
 c.http_get = real_get
 # a Portuguese particle goes behind the given name, in the reference and in the call
 assert abnt({"type": "book", "title": "T", "author": [person("de Oliveira", "Gabriel Nunes")], "issued": y(2026)}).startswith("OLIVEIRA, Gabriel Nunes de. ")

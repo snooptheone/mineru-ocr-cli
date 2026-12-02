@@ -4,6 +4,7 @@ A citation record is a CSL-JSON object kept as text. Callers pass the text aroun
 Errors raise CitationError. Nothing here prints, prompts or exits.
 """
 import html
+import http.client
 import json
 import os
 import re
@@ -26,10 +27,6 @@ def _load(record):
         return json.loads(record)
     except ValueError as e:
         raise CitationError(f"unreadable citation record: {e}")
-
-
-def _dump(csl):
-    return json.dumps(csl, ensure_ascii=False)
 
 
 def _year(csl):
@@ -301,7 +298,7 @@ def _fetch(doi, fetch, notes):
         csl = _clean(json.loads(raw.decode("utf-8")))
     except urllib.error.HTTPError as e:
         raise CitationError(f"doi.org answered {e.code} for {doi} ({'DOI not found; check the OCR digits' if e.code == 404 else 'no metadata'})")
-    except (urllib.error.URLError, OSError, ValueError) as e:
+    except (OSError, http.client.HTTPException, ValueError) as e:  # URLError is an OSError
         raise CitationError(f"cannot fetch {doi}: {e}")
     if csl.get("type") == "article-journal" and not csl.get("page") and (num := _article_number(doi, ua, fetch, notes)):
         csl["article-number"] = num
@@ -314,7 +311,7 @@ def _article_number(doi, ua, fetch, notes):
     try:
         raw = fetch("https://api.crossref.org/works/" + urllib.parse.quote(doi, safe="/()"), {"User-Agent": ua})
         return str(json.loads(raw.decode("utf-8")).get("message", {}).get("article-number") or "")
-    except (urllib.error.URLError, OSError, ValueError) as e:
+    except (OSError, http.client.HTTPException, ValueError) as e:  # URLError is an OSError
         notes.append(f"no article-number for {doi}: {e}")  # a failed lookup is not "the article has none"
         return ""
 
@@ -362,7 +359,7 @@ def _stamp(csl):
     if csl.get("URL") and "accessed" not in csl:  # ABNT wants the day the source was read, not the day of the export
         t = datetime.now()
         csl = {**csl, "accessed": {"date-parts": [[t.year, t.month, t.day]]}}
-    return _dump(csl)
+    return json.dumps(csl, ensure_ascii=False)
 
 
 def from_doi(doi, fetch=None):
