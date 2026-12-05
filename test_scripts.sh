@@ -123,7 +123,7 @@ touch "$T/in/bad.pdf" "$T/in/good.pdf"
 [[ "$("$W" --help)" == *"-p PAGES"*"INDEX"*"MUOCR_DB"* ]] || fail "--help text"
 [[ "$("$W" -h)" == "$("$W" --help)" ]] || fail "-h differs from --help"
 msg="$("$W" 2>&1 >/dev/null)" && fail "no arguments exited 0"
-[[ "$msg" == *"PARSE OPTIONS"* ]] || fail "usage error should print the help"
+[[ "$msg" == *"OCR OPTIONS"* ]] || fail "usage error should print the help"
 mv "$R/.venv" "$R/.venv.off"; "$W" --help >/dev/null 2>&1 || fail "--help needs the venv"; mv "$R/.venv.off" "$R/.venv"
 "$W" search --help 2>&1 | grep -q "prefix" || fail "search --help"
 
