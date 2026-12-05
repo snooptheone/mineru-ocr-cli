@@ -13,7 +13,7 @@ help_text() {
 muocr: OCR a PDF or image into markdown with MinerU (standard tier, forced OCR, local GPU).
 
 USAGE
-  muocr [OPTIONS] FILE...                     parse files; FILE.pdf writes FILE.md next to it
+  muocr [OPTIONS] FILE...                     OCR files; FILE.pdf writes FILE.md next to it
   muocr status FILE                           is this file already in the index?
   muocr search QUERY [-n N] [--doc ID]        search the local index
   muocr read LOCATOR [--image -o FILE]        print a page or block from the index
@@ -23,16 +23,16 @@ USAGE
   muocr forget ID                             remove a document from the index
   muocr completions bash|zsh|fish             print the shell completion script
 
-PARSE OPTIONS
+OCR OPTIONS
   -f           overwrite existing outputs without asking. Without a terminal an existing
                output aborts the run unless -f is given. With -i, also re-OCR files already
                in the index.
   -o OUT.md    write to OUT.md instead of FILE.md (needs a single input file).
-  -p PAGES     parse only these pages: 1-5,8 or r3-r1 (counted from the end). PDF only.
+  -p PAGES     OCR only these pages: 1-5,8 or r3-r1 (counted from the end). PDF only.
                Not allowed with -i.
   -i           index the WHOLE file in the local search index (see below). With -i alone no
                .md is written; add -m for that. Re-running -i replaces the stored version.
-               A file already in the index (same content) is skipped with no OCR; -f redoes it.
+               A file already in the index (same content) is skipped with no OCR; -f re-indexes it.
                If the text matches an indexed document (90%+), it prints "similar doc:ID score=...".
   -m           with -i, also write the .md (without -i the .md is always written).
   -h, --help   show this help.
@@ -43,8 +43,8 @@ PARSE OPTIONS
 INDEX (filled by -i; the commands below only read it, except forget and cite --doi/--set)
   status FILE      look the file up by content (sha256), not by name. Prints one line, exit 0:
                      indexed doc:ID pages=N blocks=N images=N parsed=DATE path=PATH
-                     not-indexed   (plus "stale doc:ID ..." if that path holds an older version)
-                   Exit 2 only on error (e.g. no such file). Check this before scanning.
+                     not-indexed   (plus "stale doc:ID ..." if that path was indexed with other content)
+                   Exit 2 only on error (e.g. no such file). Check this before any OCR.
   search QUERY     full-text search over blocks. Ignores case and accents; the last word
                    matches as a prefix. Prints: LOCATOR, block type, FILE (plus "(Author, year)" once the
                    document has a citation), snippet.
@@ -72,7 +72,7 @@ INDEX (filled by -i; the commands below only read it, except forget and cite --d
                    The removed file's content hash is remembered as an alias, so `status` on it
                    reports the kept document. Never automatic: check a "similar" hit first, because
                    a revised version of a document looks nearly identical but is a different one.
-  forget ID        drop a document from the index, images included (and the aliases pointing to it)
+  forget ID        drop a document from the index, crops included (and the aliases pointing to it)
 
 ENVIRONMENT
   MUOCR_DB         index file (default ~/.local/share/muocr/index.db)
@@ -134,8 +134,8 @@ md=1; [[ $index -eq 1 && $md_flag -eq 0 ]] && md=0
 [[ $md -eq 1 || -z "$out" ]] || { echo "error: -o needs -m when -i is used" >&2; exit 2; }
 
 # All checks and questions run before the model loads (loading takes minutes).
-# With -i, a file whose content is already indexed is skipped here (-f redoes it); with -m it is
-# still parsed when its .md is missing. The sha256 is taken once and reused by status and ingest.
+# With -i, a file whose content is already indexed is skipped here (-f re-indexes it); with -m it is
+# still OCR'd when its .md is missing. The sha256 is taken once and reused by status and ingest.
 declare -A seen=()
 files=()
 dests=()
@@ -151,7 +151,7 @@ for f in "$@"; do
     sha="$(sha256sum -- "$f")"; sha="${sha%% *}"
     if [[ $force -eq 0 ]] && st="$("${IDX[@]}" status --sha "$sha" "$f" 2>/dev/null)" && [[ "$st" == indexed* ]] \
        && [[ $md -eq 0 || -e "$d" ]]; then
-      echo "skipped $f: already ${st%%$'\n'*} (use -f to redo)" >&2; continue
+      echo "skipped $f: already ${st%%$'\n'*} (use -f to re-index)" >&2; continue
     fi
   fi
   # mineru-kit names its output after the input stem, so equal stems would clash in the temp dir
@@ -168,7 +168,7 @@ for f in "$@"; do
     [[ "$ans" == [yY]* ]] || { echo "aborted" >&2; exit 1; }
   fi
 done
-(( ${#files[@]} )) || { echo "Nothing to parse: everything is already indexed." >&2; exit 0; }
+(( ${#files[@]} )) || { echo "Nothing to OCR: everything is already indexed." >&2; exit 0; }
 
 # Check the index now: a bad or read-only MUOCR_DB must fail before the OCR runs, not after it.
 if [[ $index -eq 1 ]]; then "${IDX[@]}" check || exit 1; fi
