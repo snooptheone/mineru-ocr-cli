@@ -24,7 +24,7 @@ _muocr() {
       read) _arguments '--image[save the figure crop]' '-o[file for --image]:file:_files' ':locator:' ;;
       merge) _arguments ':keep id:_muocr_ids' ':drop id:_muocr_ids' ;;
       forget) _arguments ':id:_muocr_ids' ;;
-      cite) _arguments ':id:_muocr_ids' '--doi=[fetch from doi.org]:doi' '--detect[list DOIs on pages 1-2]' '*--set=[set a field]:key=value' '--yes[save without asking]' '-f[replace a hand-entered citation]' '--csl[print CSL-JSON]' '--bibtex[print BibTeX]' '--abnt[print ABNT NBR 6023]' '--all[every document with a citation]' ;;
+      cite) _arguments ':id:_muocr_ids' '--doi=[fetch from doi.org]:doi' '--detect[list DOIs on pages 1-2]' '*--set=[set a field]:key=value' '--yes[save without asking]' '-f[replace a citation record with hand-set fields]' '--csl[print CSL-JSON]' '--bibtex[print BibTeX]' '--abnt[print ABNT NBR 6023]' '--all[every document with a citation]' ;;
       completions) _values shell bash zsh fish ;;
       list) ;;
       *) _files ;;

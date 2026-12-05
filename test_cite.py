@@ -284,6 +284,29 @@ assert fields(["editor=Silva, J; Souza, K"])["editor"][1] == {"family": "Souza",
 assert "100\\% \\& co" in bibtex({"type": "report", "title": "100% & co"}, "k"), "TeX specials are escaped"
 assert r"a\textbackslash{}b" in bibtex({"type": "report", "title": "a\\b"}, "k"), "backslash is escaped"
 
+# save_record without a terminal: the lookup and the answer are passed in
+saved = index("save.pdf", "gama")
+sid5, con = sid_of(saved), m.connect(db)
+shown = []
+def answer(yes):
+    return lambda record, notes: shown.append(record) or yes
+def refused(**kw):
+    try:
+        m.save_record(con, sid5, confirm=answer(True), **kw)
+    except c.CitationError as e:
+        return str(e)
+    raise AssertionError(f"accepted {kw}")
+def offline(url, headers):
+    raise AssertionError("the network was used")
+assert m.save_record(con, sid5, doi="10.1/x", confirm=answer(False), fetch=paged) is None
+assert con.execute("SELECT bib FROM docs WHERE short_id=?", (sid5,)).fetchone()[0] is None, "refused, yet saved"
+assert "year must be a number" in refused(doi="10.1/x", fields=["year=abc"], fetch=offline)
+m.save_record(con, sid5, doi="10.1/x", confirm=answer(True), fetch=paged)
+rec = m.save_record(con, sid5, doi="10.1/x", fields=["title=MINE"], confirm=answer(True), fetch=paged)  # a pure lookup is replaceable
+assert json.loads(rec)["title"] == "MINE" and shown[-1] == rec, "the question shows what is saved"
+assert "has hand-set fields" in refused(doi="10.1/x", fetch=offline), "a hand fix on a lookup is protected"
+assert m.save_record(con, sid5, doi="10.1/x", force=True, confirm=answer(True), fetch=paged)
+
 # merge: the survivor inherits the citation it lacks
 pdf4 = index("doc4.pdf", *doi_texts)
 sid4 = sid_of(pdf4)

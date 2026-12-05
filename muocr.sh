@@ -63,7 +63,7 @@ INDEX (filled by -i; the commands below only read it, except forget and cite --d
                    you read the URL; else the day the URL was saved), type (unset: article-journal with a container-title, else report), publisher, container-title,
                    volume, issue, page, article-number, publisher-place, edition, editor (like author), genre (thesis: "Dissertação (Mestrado em X)"),
                    event-title, event-place, number (report), DOI, URL. Needed for guides with no DOI. -f lets --doi
-                   replace a hand-entered citation.
+                   replace a citation record with hand-set fields (also --doi with --set).
     --abnt         print the ABNT NBR 6023 reference (**bold** marks the title the norm highlights).
                    Set publisher-place=CITY for "Brasília: Editora, 2024"; without it a printed work gets [S. l.] and an online one leaves the place out.
     --csl|--bibtex print it as CSL-JSON (pandoc --citeproc, Zotero) or BibTeX; --all does every

@@ -253,38 +253,61 @@ def detect_dois(con, sid, pages=2):
     return muocr_cite.find_dois(md for (md,) in rows)
 
 
-def set_bib(con, sid, record, src):
+def save_record(con, sid, *, doi=None, fields=(), force=False, confirm, fetch=None):
+    """Save the citation record of a document and return it; None when `confirm` refuses.
+
+    With `doi` the record is looked up, `fields` (`key=value`) are applied on top and `confirm(record, notes)` decides.
+    Without it `fields` update the stored record. A record with any hand-set field is manual: only `force` lets a
+    later lookup replace it. `fetch` goes to muocr_cite.from_doi. Raises CitationError.
+    """
+    row = con.execute("SELECT bib, bib_src FROM docs WHERE short_id=?", (sid,)).fetchone()
+    if not row:
+        raise muocr_cite.CitationError(f"no indexed document {sid}")
+    record, src = row
+    if doi:
+        if record and src == "manual" and not force:
+            raise muocr_cite.CitationError("this citation record has hand-set fields; -f to replace it with the DOI lookup")
+        muocr_cite.with_fields(None, fields)  # a bad field fails before the network
+        found, notes = muocr_cite.from_doi(doi, fetch)
+        record = muocr_cite.with_fields(found, fields)
+        if not confirm(record, notes):
+            return None
+    else:
+        record = muocr_cite.with_fields(record, fields)
+    src = "manual" if fields or not doi else "doi"
     with con:
         n = con.execute("UPDATE docs SET bib=?, bib_src=? WHERE short_id=?", (record, src, sid)).rowcount
-    if not n:
-        sys.exit(f"error: no indexed document {sid}")
+    if not n:  # forgotten while the question was open
+        raise muocr_cite.CitationError(f"no indexed document {sid}")
+    return record
+
+
+def ask_to_save(sid, record, notes, yes):
+    """The terminal side of save_record: show what was found and ask, unless `yes`."""
+    for note in notes:
+        print(f"note: {note}", file=sys.stderr)
+    print(f"found: {muocr_cite.reference(record)}", file=sys.stderr)
+    if yes:
+        return True
+    if not sys.stdin.isatty():
+        sys.exit("error: not a terminal; check the line above and rerun with --yes")
+    return input("save for doc:%s? [y/N] " % sid).strip().lower() in ("y", "s", "yes", "sim")
 
 
 def cite(con, a):
-    row = con.execute("SELECT bib, bib_src FROM docs WHERE short_id=?", (a.id,)).fetchone()
-    if not row:
-        sys.exit(f"error: no indexed document {a.id}")
-    bib, src = row
     if a.detect:
         dois = detect_dois(con, a.id)
         return "\n".join(dois) if dois else "no DOI on pages 1-2 (use --set for a document without one)"
     if a.doi or a.set:
-        if bib and src == "manual" and a.doi and not a.force:
-            sys.exit("error: this citation was entered by hand; -f to replace it with the DOI lookup")
-        if a.doi:
-            record, notes = muocr_cite.from_doi(a.doi)
-            for note in notes:
-                print(f"note: {note}", file=sys.stderr)
-            print(f"found: {muocr_cite.reference(record)}", file=sys.stderr)
-            if not a.yes:
-                if not sys.stdin.isatty():
-                    sys.exit("error: not a terminal; check the line above and rerun with --yes")
-                if input("save for doc:%s? [y/N] " % a.id).strip().lower() not in ("y", "s", "yes", "sim"):
-                    sys.exit("not saved")
-            set_bib(con, a.id, muocr_cite.with_fields(record, a.set or []), "doi")  # --set can fix a field the lookup got wrong
-        else:
-            set_bib(con, a.id, muocr_cite.with_fields(bib, a.set), "manual")
-        bib = con.execute("SELECT bib FROM docs WHERE short_id=?", (a.id,)).fetchone()[0]
+        bib = save_record(con, a.id, doi=a.doi, fields=a.set or [], force=a.force,
+                            confirm=lambda record, notes: ask_to_save(a.id, record, notes, a.yes))
+        if bib is None:
+            sys.exit("not saved")
+    else:
+        row = con.execute("SELECT bib FROM docs WHERE short_id=?", (a.id,)).fetchone()
+        if not row:
+            sys.exit(f"error: no indexed document {a.id}")
+        bib = row[0]
     if not bib:
         return f"no citation stored for doc:{a.id}; try `muocr cite {a.id} --detect`, then `--doi DOI`, or `--set title=... --set year=...`"
     fmt = "abnt" if a.abnt else "bibtex" if a.bibtex else "csl" if a.csl else None
@@ -393,7 +416,7 @@ def run(argv):
     c.add_argument("--set", action="append", metavar="KEY=VALUE",
                    help="set a field by hand (title, author, year, type, publisher, container-title, volume, issue, page, DOI, URL)")
     c.add_argument("--yes", action="store_true", help="save the --doi result without asking")
-    c.add_argument("-f", dest="force", action="store_true", help="let --doi replace a hand-entered citation")
+    c.add_argument("-f", dest="force", action="store_true", help="let --doi replace a citation record with hand-set fields")
     c.add_argument("--csl", action="store_true", help="print CSL-JSON (for pandoc --citeproc or Zotero)")
     c.add_argument("--bibtex", action="store_true", help="print BibTeX")
     c.add_argument("--abnt", action="store_true", help="print the ABNT NBR 6023 reference (**bold** marks the highlighted title)")
