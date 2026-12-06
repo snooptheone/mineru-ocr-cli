@@ -284,6 +284,29 @@ assert fields(["editor=Silva, J; Souza, K"])["editor"][1] == {"family": "Souza",
 assert "100\\% \\& co" in bibtex({"type": "report", "title": "100% & co"}, "k"), "TeX specials are escaped"
 assert r"a\textbackslash{}b" in bibtex({"type": "report", "title": "a\\b"}, "k"), "backslash is escaped"
 
+# save_record without a terminal: the lookup and the answer are passed in
+saved = index("save.pdf", "gama")
+sid5, con = sid_of(saved), m.connect(db)
+shown = []
+def answer(yes):
+    return lambda record, notes: shown.append(record) or yes
+def refused(**kw):
+    try:
+        m.save_record(con, sid5, confirm=answer(True), **kw)
+    except c.CitationError as e:
+        return str(e)
+    raise AssertionError(f"accepted {kw}")
+def offline(url, headers):
+    raise AssertionError("the network was used")
+assert m.save_record(con, sid5, doi="10.1/x", confirm=answer(False), fetch=paged) is None
+assert con.execute("SELECT bib FROM docs WHERE short_id=?", (sid5,)).fetchone()[0] is None, "refused, yet saved"
+assert "year must be a number" in refused(doi="10.1/x", fields=["year=abc"], fetch=offline)
+m.save_record(con, sid5, doi="10.1/x", confirm=answer(True), fetch=paged)
+rec = m.save_record(con, sid5, doi="10.1/x", fields=["title=MINE"], confirm=answer(True), fetch=paged)  # a pure lookup is replaceable
+assert json.loads(rec)["title"] == "MINE" and shown[-1] == rec, "the question shows what is saved"
+assert "has hand-set fields" in refused(doi="10.1/x", fetch=offline), "a hand fix on a lookup is protected"
+assert m.save_record(con, sid5, doi="10.1/x", force=True, confirm=answer(True), fetch=paged)
+
 # merge: the survivor inherits the citation it lacks
 pdf4 = index("doc4.pdf", *doi_texts)
 sid4 = sid_of(pdf4)
@@ -311,4 +334,48 @@ anon.execute("INSERT INTO docs(sha256, short_id, path, bib, bib_src) VALUES(?,?,
 anon.commit()
 lst = run("cite", "--all", "--abnt")
 assert lst.index("ÂNGELO") < lst.index("MANUAL") < lst.index("ZANETTI"), lst  # no author: sorted by the title's letter
+
+# without a terminal and without --yes nothing is saved; Ctrl-D at the question is a no
+c.http_get = paged
+for tty in (False, True):
+    sys.stdin = type("S", (io.StringIO,), {"isatty": lambda self, tty=tty: tty})("")
+    lone = sid_of(index(f"lone{int(tty)}.pdf", f"delta{int(tty)}"))
+    try:
+        run("cite", lone, "--doi", "10.1/x")
+        raise AssertionError("saved without an answer")
+    except SystemExit as e:
+        assert ("not saved" if tty else "not a terminal") in str(e), e
+    assert run("cite", lone).startswith("no citation stored")
+sys.stdin, c.http_get = real_stdin, real_get
+
+# a write from elsewhere while the question is open is not overwritten
+def meanwhile(record, notes):
+    m.save_record(m.connect(db), lone, fields=["title=HAND"], confirm=None)
+    return True
+try:
+    m.save_record(con, lone, doi="10.1/x", confirm=meanwhile, fetch=paged)
+    raise AssertionError("overwrote a concurrent --set")
+except c.CitationError as e:
+    assert "changed or was removed" in str(e), e
+assert "HAND" in run("cite", lone)
+
+# merge: a manual record wins over the survivor's pure lookup, never the other way
+def pair(name):
+    looked, hand = (sid_of(index(f"{name}{k}.pdf", f"{name}{k}")) for k in "ab")
+    m.save_record(con, looked, doi="10.1/x", confirm=answer(True), fetch=paged)
+    m.save_record(con, hand, fields=["title=HAND"], confirm=None)
+    return looked, hand
+looked, hand = pair("m1")
+run("merge", looked, hand)
+assert "HAND" in run("cite", looked), "the hand-set record was lost in merge"
+looked, hand = pair("m2")
+run("merge", hand, looked)
+assert "HAND" in run("cite", hand)
+
+# the question goes to stderr, so `muocr cite ... > ref.txt` still shows it
+c.http_get, sys.stdin = paged, type("S", (io.StringIO,), {"isatty": lambda self: True})("y\n")
+with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+    m.main(["--db", db, "cite", sid_of(index("redir.pdf", "epsilon")), "--doi", "10.1/x"])
+assert "[y/N]" in err.getvalue() and "[y/N]" not in out.getvalue(), (out.getvalue(), err.getvalue())
+sys.stdin, c.http_get = real_stdin, real_get
 print("ok")
