@@ -334,4 +334,48 @@ anon.execute("INSERT INTO docs(sha256, short_id, path, bib, bib_src) VALUES(?,?,
 anon.commit()
 lst = run("cite", "--all", "--abnt")
 assert lst.index("ÂNGELO") < lst.index("MANUAL") < lst.index("ZANETTI"), lst  # no author: sorted by the title's letter
+
+# without a terminal and without --yes nothing is saved; Ctrl-D at the question is a no
+c.http_get = paged
+for tty in (False, True):
+    sys.stdin = type("S", (io.StringIO,), {"isatty": lambda self, tty=tty: tty})("")
+    lone = sid_of(index(f"lone{int(tty)}.pdf", f"delta{int(tty)}"))
+    try:
+        run("cite", lone, "--doi", "10.1/x")
+        raise AssertionError("saved without an answer")
+    except SystemExit as e:
+        assert ("not saved" if tty else "not a terminal") in str(e), e
+    assert run("cite", lone).startswith("no citation stored")
+sys.stdin, c.http_get = real_stdin, real_get
+
+# a write from elsewhere while the question is open is not overwritten
+def meanwhile(record, notes):
+    m.save_record(m.connect(db), lone, fields=["title=HAND"], confirm=None)
+    return True
+try:
+    m.save_record(con, lone, doi="10.1/x", confirm=meanwhile, fetch=paged)
+    raise AssertionError("overwrote a concurrent --set")
+except c.CitationError as e:
+    assert "changed or was removed" in str(e), e
+assert "HAND" in run("cite", lone)
+
+# merge: a manual record wins over the survivor's pure lookup, never the other way
+def pair(name):
+    looked, hand = (sid_of(index(f"{name}{k}.pdf", f"{name}{k}")) for k in "ab")
+    m.save_record(con, looked, doi="10.1/x", confirm=answer(True), fetch=paged)
+    m.save_record(con, hand, fields=["title=HAND"], confirm=None)
+    return looked, hand
+looked, hand = pair("m1")
+run("merge", looked, hand)
+assert "HAND" in run("cite", looked), "the hand-set record was lost in merge"
+looked, hand = pair("m2")
+run("merge", hand, looked)
+assert "HAND" in run("cite", hand)
+
+# the question goes to stderr, so `muocr cite ... > ref.txt` still shows it
+c.http_get, sys.stdin = paged, type("S", (io.StringIO,), {"isatty": lambda self: True})("y\n")
+with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+    m.main(["--db", db, "cite", sid_of(index("redir.pdf", "epsilon")), "--doi", "10.1/x"])
+assert "[y/N]" in err.getvalue() and "[y/N]" not in out.getvalue(), (out.getvalue(), err.getvalue())
+sys.stdin, c.http_get = real_stdin, real_get
 print("ok")

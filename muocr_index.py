@@ -221,8 +221,10 @@ def merge(con, keep_id, drop_id):
         shas.append(row[0])
     keep, gone = shas
     with con:
+        # the survivor inherits a record it lacks, and a manual one wins over its pure DOI lookup
         con.execute("UPDATE docs SET bib=(SELECT bib FROM docs WHERE sha256=?), bib_src=(SELECT bib_src FROM docs WHERE sha256=?) "
-                    "WHERE sha256=? AND bib IS NULL", (gone, gone, keep))  # the survivor inherits a citation it lacks
+                    "WHERE sha256=? AND (bib IS NULL OR (bib_src='doi' AND (SELECT bib_src FROM docs WHERE sha256=?)='manual'))",
+                    (gone, gone, keep, gone))
         drop(con, gone)
         con.execute("UPDATE aliases SET doc=? WHERE doc=?", (keep, gone))  # earlier aliases follow the survivor
         con.execute("INSERT OR REPLACE INTO aliases VALUES(?,?)", (gone, keep))
@@ -258,12 +260,13 @@ def save_record(con, sid, *, doi=None, fields=(), force=False, confirm, fetch=No
 
     With `doi` the record is looked up, `fields` (`key=value`) are applied on top and `confirm(record, notes)` decides.
     Without it `fields` update the stored record. A record with any hand-set field is manual: only `force` lets a
-    later lookup replace it. `fetch` goes to muocr_cite.from_doi. Raises CitationError.
+    later lookup replace it. `fetch` goes to muocr_cite.from_doi. Raises CitationError, also when the stored record
+    changed or was removed during the lookup or the question; nothing is saved then.
     """
     row = con.execute("SELECT bib, bib_src FROM docs WHERE short_id=?", (sid,)).fetchone()
     if not row:
         raise muocr_cite.CitationError(f"no indexed document {sid}")
-    record, src = row
+    record, src = stored = row
     if doi:
         if record and src == "manual" and not force:
             raise muocr_cite.CitationError("this citation record has hand-set fields; -f to replace it with the DOI lookup")
@@ -276,9 +279,10 @@ def save_record(con, sid, *, doi=None, fields=(), force=False, confirm, fetch=No
         record = muocr_cite.with_fields(record, fields)
     src = "manual" if fields or not doi else "doi"
     with con:
-        n = con.execute("UPDATE docs SET bib=?, bib_src=? WHERE short_id=?", (record, src, sid)).rowcount
-    if not n:  # forgotten while the question was open
-        raise muocr_cite.CitationError(f"no indexed document {sid}")
+        n = con.execute("UPDATE docs SET bib=?, bib_src=? WHERE short_id=? AND bib IS ? AND bib_src IS ?",
+                        (record, src, sid, *stored)).rowcount
+    if not n:  # another process wrote or forgot it during the lookup or the question
+        raise muocr_cite.CitationError(f"doc:{sid} changed or was removed meanwhile; nothing saved, run it again")
     return record
 
 
@@ -291,7 +295,12 @@ def ask_to_save(sid, record, notes, yes):
         return True
     if not sys.stdin.isatty():
         sys.exit("error: not a terminal; check the line above and rerun with --yes")
-    return input("save for doc:%s? [y/N] " % sid).strip().lower() in ("y", "s", "yes", "sim")
+    print("save for doc:%s? [y/N] " % sid, end="", file=sys.stderr, flush=True)  # `> ref.txt` must not hide it
+    try:
+        reply = input()
+    except EOFError:  # Ctrl-D is a no
+        return False
+    return reply.strip().lower() in ("y", "s", "yes", "sim")
 
 
 def cite(con, a):
