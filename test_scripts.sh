@@ -281,10 +281,15 @@ python3 -I "$SRC/test_cite.py" "$SRC" >/dev/null || fail "test_cite.py"
 
 # ingest (render, figure crop, block numbers) needs the real MinerU venv: skipped without it
 PYT="${MUOCR_TEST_PY:-$SRC/.venv/bin/python}"
+if [[ -z "${MUOCR_TEST_PY:-}" && ! -x "$PYT" ]]; then   # a linked worktree has no .venv: borrow the main checkout's
+  common="$(git -C "$SRC" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" && PYT="${common%/.git}/.venv/bin/python"
+fi
+skipped=""
 if [[ -x "$PYT" ]]; then
   PYTHONWARNINGS=ignore "$PYT" -I "$SRC/test_index.py" "$SRC" >/dev/null || fail "test_index.py"
 else
   echo "skipped test_index.py: no $PYT (set MUOCR_TEST_PY)"
+  skipped=" (test_index.py skipped)"
 fi
 
-echo "ok"
+echo "ok$skipped"

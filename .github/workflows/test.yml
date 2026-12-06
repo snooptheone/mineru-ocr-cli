@@ -1,0 +1,14 @@
+name: test
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # test_index.py needs the ~8 GB MinerU environment, so the runner skips it
+      - run: bash test_scripts.sh
